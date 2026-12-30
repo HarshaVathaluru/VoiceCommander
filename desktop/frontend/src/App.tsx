@@ -784,16 +784,16 @@ export const App: React.FC = () => {
             className="astra-brand-orb"
             style={{ background: `linear-gradient(135deg, ${theme.color}, ${theme.secondary})` }}
           />
-          <div>
+          <div className="astra-brand-copy">
             <div className="astra-brand-name">AI Voice Commander</div>
             <div className="astra-brand-meta">
               <span className={`conn-dot ${isConnected ? 'conn-online' : 'conn-offline'}`} />
-              <span>{isConnected ? (engineMode === 'live' ? 'Astra Live' : 'Local Whisper') : 'Reconnecting'}</span>
+              <span>{isConnected ? (engineMode === 'live' ? 'Astra Live' : 'Whisper') : 'Offline'}</span>
               {isConnected && (
-                <>
-                  <span className="meta-sep">·</span>
-                  <span>{modelInfo.hasKey ? 'Hybrid AI' : 'Local Engine'}</span>
-                </>
+                <span className="hide-xs">
+                  <span className="meta-sep"> · </span>
+                  <span>{modelInfo.hasKey ? 'Hybrid AI' : 'Local'}</span>
+                </span>
               )}
             </div>
           </div>
@@ -802,17 +802,29 @@ export const App: React.FC = () => {
         <nav className="astra-header-nav" aria-label="Workspace controls">
           <button
             type="button"
-            className={`pill-btn ${activeDrawer === 'vision' ? 'pill-btn-active' : ''}`}
+            className={`pill-btn nav-icon-btn ${activeDrawer === 'vision' ? 'pill-btn-active' : ''}`}
             onClick={() => setActiveDrawer((d) => (d === 'vision' ? 'none' : 'vision'))}
+            aria-label="Vision"
+            title="Desktop Vision"
           >
-            Vision
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            <span className="nav-btn-label">Vision</span>
           </button>
           <button
             type="button"
-            className={`pill-btn ${activeDrawer === 'settings' ? 'pill-btn-active' : ''}`}
+            className={`pill-btn nav-icon-btn ${activeDrawer === 'settings' ? 'pill-btn-active' : ''}`}
             onClick={() => setActiveDrawer((d) => (d === 'settings' ? 'none' : 'settings'))}
+            aria-label="Settings"
+            title="Settings"
           >
-            Settings
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .66.39 1.26 1 1.51.3.12.63.18.96.18H21a2 2 0 1 1 0 4h-.09c-.66 0-1.26.39-1.51 1Z" />
+            </svg>
+            <span className="nav-btn-label">Settings</span>
           </button>
           <button
             type="button"
@@ -822,12 +834,19 @@ export const App: React.FC = () => {
             {pipWinInstance ? 'Unpin' : 'Pin PiP'}
           </button>
           {status?.is_emergency_stopped ? (
-            <button type="button" className="pill-btn pill-btn-amber" onClick={handleResetEmergency}>
-              Reset Stop
+            <button type="button" className="pill-btn pill-btn-amber nav-icon-btn" onClick={handleResetEmergency} aria-label="Reset Stop">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                <path d="M3 3v5h5" />
+              </svg>
+              <span className="nav-btn-label">Reset</span>
             </button>
           ) : (
-            <button type="button" className="pill-btn pill-btn-stop" onClick={handleEmergencyStop}>
-              Stop
+            <button type="button" className="pill-btn pill-btn-stop nav-icon-btn" onClick={handleEmergencyStop} aria-label="Emergency Stop" title="Emergency Stop">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <rect x="4" y="4" width="16" height="16" rx="3" />
+              </svg>
+              <span className="nav-btn-label">Stop</span>
             </button>
           )}
         </nav>
@@ -992,20 +1011,38 @@ export const App: React.FC = () => {
 
           {/* Always-Visible Pinned Bottom Omnibar */}
           <form onSubmit={handleTextSubmit} className="astra-omnibar">
+            <button
+              type="button"
+              className={`omnibar-mic-btn ${turnPhase === 'listening' ? 'omnibar-mic-active' : ''} ${effectiveMuted ? 'omnibar-mic-muted' : ''}`}
+              onClick={handleOrbClick}
+              aria-label={turnPhase === 'listening' ? 'Stop or send voice' : 'Tap to talk'}
+              title={turnPhase === 'listening' ? 'Tap to send/stop' : 'Tap to speak'}
+              style={
+                turnPhase === 'listening'
+                  ? { background: `linear-gradient(135deg, ${theme.color}, ${theme.secondary})` }
+                  : undefined
+              }
+            >
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="9" y="3" width="6" height="12" rx="3" />
+                <path d="M5 11a7 7 0 0 0 14 0" />
+                <line x1="12" y1="18" x2="12" y2="21" />
+              </svg>
+            </button>
             <input
               type="text"
               className="omnibar-input"
               placeholder={
                 engineMode === 'live'
-                  ? 'Type a command or tap orb / SPACE to speak...'
-                  : 'Hold SPACE to speak or type any command...'
+                  ? 'Type or tap mic to speak...'
+                  : 'Hold mic or type command...'
               }
               value={commandInput}
               onChange={(e) => setCommandInput(e.target.value)}
               disabled={isSubmitting}
               aria-label="Command input"
             />
-            {entries.length > 0 && (
+            {entries.length > 0 && !commandInput.trim() && (
               <button
                 type="button"
                 className="omnibar-ghost-btn"
@@ -1019,16 +1056,33 @@ export const App: React.FC = () => {
               type="submit"
               className="omnibar-send-btn"
               disabled={isSubmitting || !commandInput.trim()}
+              aria-label="Send command"
               style={{
                 background: commandInput.trim()
                   ? `linear-gradient(135deg, ${theme.color}, ${theme.secondary})`
                   : undefined,
               }}
             >
-              {isSubmitting ? '...' : 'Send'}
+              {isSubmitting ? (
+                <span className="send-spinner" />
+              ) : (
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <line x1="22" y1="2" x2="11" y2="13" />
+                  <polygon points="22 2 15 22 11 13 2 9 22 2" />
+                </svg>
+              )}
             </button>
           </form>
         </main>
+
+        {/* Mobile dimmed backdrop behind bottom sheet */}
+        {activeDrawer !== 'none' && (
+          <div
+            className="drawer-backdrop"
+            onClick={() => setActiveDrawer('none')}
+            aria-hidden="true"
+          />
+        )}
 
         {/* Right Slide-in / Mobile Bottom-Sheet Utility Drawer */}
         {activeDrawer !== 'none' && (

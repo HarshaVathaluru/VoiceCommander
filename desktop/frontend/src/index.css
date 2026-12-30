@@ -1334,6 +1334,106 @@ body {
   color: #fca5a5;
 }
 
+/* Header Icon Buttons & Utilities */
+.nav-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.drawer-backdrop {
+  display: none;
+}
+
+/* Embedded Omnibar Mic Button */
+.omnibar-mic-btn {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 0.2s var(--ease-astra), background 0.25s ease, box-shadow 0.25s ease;
+}
+.omnibar-mic-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+.omnibar-mic-btn:active {
+  transform: scale(0.92);
+}
+.omnibar-mic-active {
+  color: #05070d;
+  border-color: transparent;
+  box-shadow: 0 0 18px var(--ambient-c1);
+  animation: brandPulse 1.4s ease-in-out infinite;
+}
+.omnibar-mic-muted {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.omnibar-send-btn {
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  touch-action: manipulation;
+}
+
+.astra-omnibar {
+  padding: 5px;
+  gap: 8px;
+}
+
+.send-spinner {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #fff;
+  animation: spinOrbSimple 0.7s linear infinite;
+}
+
+@keyframes spinOrbSimple {
+  to { transform: rotate(360deg); }
+}
+
+.astra-brand-copy {
+  min-width: 0;
+}
+
+button,
+.pill-btn,
+.seg-btn,
+.drawer-tab {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Polished grouped settings cards */
+.drawer-section {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
+  padding: 14px;
+}
+
+.settings-stack {
+  gap: 12px;
+}
+
 /* Utilities */
 .text-cyan { color: var(--accent-cyan); }
 .text-emerald { color: var(--accent-emerald); }
@@ -1347,13 +1447,13 @@ body {
 .mobile-notice-pill {
   flex: 0 0 auto;
   width: 100%;
-  padding: 7px 14px;
+  padding: 8px 12px;
   border-radius: 12px;
-  font-size: 0.75rem;
+  font-size: 0.74rem;
   line-height: 1.35;
   color: #fde68a;
-  background: rgba(245, 158, 11, 0.14);
-  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.13);
+  border: 1px solid rgba(245, 158, 11, 0.32);
   text-align: center;
 }
 
@@ -1364,7 +1464,7 @@ body {
   gap: 8px;
   padding: 8px 10px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(6, 9, 18, 0.55);
   border: 1px solid var(--border-subtle);
 }
 
@@ -1377,7 +1477,7 @@ body {
 
 .settings-hint {
   font-size: 0.73rem;
-  line-height: 1.4;
+  line-height: 1.42;
   color: var(--text-muted);
 }
 
@@ -1388,7 +1488,7 @@ body {
 
 /* Safe-area header & bottom support */
 .astra-header {
-  padding-top: max(14px, env(safe-area-inset-top));
+  padding-top: max(12px, env(safe-area-inset-top));
   padding-left: max(20px, env(safe-area-inset-left));
   padding-right: max(20px, env(safe-area-inset-right));
 }
@@ -1422,31 +1522,35 @@ body {
   }
 
   .astra-header {
-    padding: 10px 12px;
-    padding-top: max(10px, env(safe-area-inset-top));
+    min-height: 58px;
+    padding: 9px max(12px, env(safe-area-inset-right)) 9px max(12px, env(safe-area-inset-left));
+    padding-top: max(9px, env(safe-area-inset-top));
     gap: 8px;
+    background: rgba(6, 9, 18, 0.78);
+    backdrop-filter: blur(24px) saturate(160%);
   }
 
   .astra-brand {
-    gap: 8px;
+    gap: 9px;
     min-width: 0;
+    flex: 1 1 auto;
   }
 
   .astra-brand-orb {
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
     flex-shrink: 0;
   }
 
   .astra-brand-name {
-    font-size: 0.88rem;
+    font-size: 0.92rem;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .astra-brand-meta {
-    font-size: 0.66rem;
+    font-size: 0.68rem;
   }
 
   .astra-header-nav {
@@ -1456,9 +1560,9 @@ body {
   }
 
   .astra-header-nav .pill-btn {
-    padding: 8px 11px;
-    font-size: 0.74rem;
     min-height: 38px;
+    padding: 0 11px;
+    font-size: 0.74rem;
   }
 
   .astra-shell {
@@ -1467,36 +1571,94 @@ body {
   }
 
   .astra-center-stage {
-    padding: 10px 12px max(12px, env(safe-area-inset-bottom));
+    padding: 10px max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
     gap: 8px;
   }
 
+  /* Generous centered hero when empty */
+  .astra-hero {
+    gap: 14px;
+  }
+
   .astra-orb-lg {
-    width: 156px;
-    height: 156px;
+    width: 172px;
+    height: 172px;
+  }
+
+  /* Ultra-compact live header row when chat has messages -> 70%+ screen for conversation! */
+  .astra-hero-compact {
+    display: grid;
+    grid-template-columns: 64px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-items: center;
+    gap: 6px 12px;
+    padding: 10px 12px;
+    border-radius: 18px;
+    background: rgba(16, 22, 38, 0.72);
+    border: 1px solid var(--border-subtle);
+    backdrop-filter: blur(18px) saturate(150%);
   }
 
   .astra-hero-compact .astra-orb-lg {
-    width: 82px;
-    height: 82px;
+    grid-row: 1 / 2;
+    grid-column: 1 / 2;
+    width: 64px;
+    height: 64px;
+  }
+
+  .astra-hero-compact .astra-status-readout {
+    grid-row: 1 / 2;
+    grid-column: 2 / 3;
+    text-align: left;
+    min-width: 0;
+  }
+
+  .astra-hero-compact .astra-state-title {
+    font-size: 0.7rem;
+  }
+
+  .astra-hero-compact .astra-live-caption {
+    margin-top: 2px;
+    font-size: 0.84rem;
+    min-height: auto;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .astra-hero-compact .tx-strip-wrap {
+    grid-column: 1 / -1;
+    max-width: 100%;
+  }
+
+  .astra-hero-compact .voice-pill-bar {
+    grid-column: 1 / -1;
   }
 
   .astra-live-caption {
-    font-size: 0.94rem;
+    font-size: 0.96rem;
   }
 
   .caption-muted {
     font-size: 0.82rem;
   }
 
-  /* Smooth horizontal scroll for pipeline & voice pills on narrow phones */
+  /* Compact single-row pipeline dots (zero scrolling needed!) */
   .tx-strip {
-    padding: 7px 10px;
-    overflow-x: auto;
-    scrollbar-width: none;
+    padding: 7px 12px;
+    justify-content: center;
   }
-  .tx-strip::-webkit-scrollbar {
+  .tx-node-label {
     display: none;
+  }
+  .tx-node-active .tx-node-label {
+    display: inline;
+    font-size: 0.64rem;
+    margin-left: 2px;
+  }
+  .tx-beam {
+    margin: 0 4px;
   }
 
   .voice-pill-bar {
@@ -1505,6 +1667,7 @@ body {
     justify-content: flex-start;
     width: 100%;
     padding-bottom: 2px;
+    gap: 6px;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
   }
@@ -1517,23 +1680,43 @@ body {
 
   .pill-btn,
   .seg-btn {
-    min-height: 40px;
+    min-height: 38px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
   }
 
   .seg-btn {
-    padding: 6px 12px;
-    font-size: 0.74rem;
+    padding: 5px 11px;
+    font-size: 0.72rem;
+  }
+
+  /* Refined chat bubbles */
+  .conv-stream {
+    padding: 4px 2px 6px;
+    gap: 9px;
   }
 
   .conv-bubble {
-    max-width: 90%;
+    max-width: 88%;
     padding: 10px 13px;
+    border-radius: 18px;
   }
 
-  /* Prevent iOS Safari zoom on input focus */
+  .conv-user {
+    border-bottom-right-radius: 6px;
+  }
+
+  .conv-assistant {
+    border-bottom-left-radius: 6px;
+  }
+
+  .conv-text {
+    font-size: 0.9rem;
+    line-height: 1.42;
+  }
+
+  /* Prevent iOS Safari auto-zoom */
   .omnibar-input,
   .glass-input,
   .glass-select {
@@ -1541,23 +1724,38 @@ body {
   }
 
   .astra-omnibar {
-    padding: 5px 5px 5px 14px;
-    min-height: 52px;
+    min-height: 54px;
+    padding: 5px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.52);
   }
 
+  .omnibar-mic-btn,
   .omnibar-send-btn {
-    min-height: 42px;
-    padding: 0 18px;
+    width: 42px;
+    height: 42px;
   }
 
-  /* Mobile bottom-sheet drawer */
+  /* Dimmed backdrop + native bottom-sheet drawer */
+  .drawer-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 48;
+    background: rgba(2, 6, 16, 0.58);
+    backdrop-filter: blur(6px);
+    animation: fadeIn 0.2s ease;
+  }
+
   .astra-drawer {
     inset: auto 0 0 0;
-    height: 82dvh;
+    height: 84dvh;
     border-left: none;
     border-top: 1px solid var(--border-strong);
-    border-radius: 22px 22px 0 0;
-    box-shadow: 0 -18px 48px rgba(0, 0, 0, 0.72);
+    border-radius: 24px 24px 0 0;
+    background: rgba(13, 18, 34, 0.97);
+    backdrop-filter: blur(28px) saturate(160%);
+    box-shadow: 0 -22px 56px rgba(0, 0, 0, 0.78);
+    z-index: 55;
     animation: slideUpSheet 0.28s var(--ease-astra);
   }
 
@@ -1566,23 +1764,36 @@ body {
     width: 42px;
     height: 4px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.3);
-    margin: 9px auto 2px;
+    background: rgba(255, 255, 255, 0.34);
+    margin: 10px auto 2px;
     flex-shrink: 0;
   }
 
+  .drawer-header-tabs {
+    padding: 10px 14px;
+  }
+
   .drawer-content {
-    padding: 14px 14px max(20px, env(safe-area-inset-bottom));
+    padding: 12px 14px max(22px, env(safe-area-inset-bottom));
     -webkit-overflow-scrolling: touch;
   }
 
   .drawer-close {
     width: 40px;
     height: 40px;
+    border-radius: 10px;
   }
 
   .settings-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .settings-row {
+    flex-wrap: wrap;
+  }
+
+  .settings-row > .pill-btn {
+    flex: 1 1 auto;
   }
 
   /* Hide floating mini-orb FAB on mobile so it never blocks Send/input */
@@ -1590,14 +1801,54 @@ body {
     display: none !important;
   }
 
+  .modal-overlay {
+    padding: 14px;
+    align-items: flex-end;
+  }
+
+  .modal-card {
+    border-radius: 22px;
+    padding: 20px;
+    margin-bottom: max(6px, env(safe-area-inset-bottom));
+  }
+
+  .modal-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
   .toast-stack {
-    top: max(62px, calc(env(safe-area-inset-top) + 52px));
+    top: max(64px, calc(env(safe-area-inset-top) + 56px));
     width: calc(100% - 24px);
     align-items: center;
   }
   .toast-item {
     text-align: center;
     max-width: 100%;
+  }
+}
+
+/* Very narrow phones (320px - 480px): icon-only header buttons so zero overflow! */
+@media (max-width: 480px) {
+  .hide-xs {
+    display: none !important;
+  }
+  .nav-btn-label {
+    display: none;
+  }
+  .astra-header-nav .nav-icon-btn {
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    border-radius: 50%;
+  }
+  .astra-brand-name {
+    font-size: 0.86rem;
+  }
+  .astra-orb-lg {
+    width: 152px;
+    height: 152px;
   }
 }
 

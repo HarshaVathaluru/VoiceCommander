@@ -44,7 +44,7 @@ export const ConversationStream: React.FC<Props> = ({ entries, interimTranscript
                     : 'System'}
                 </span>
                 <span className="conv-time">
-                  {new Date(entry.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                  {new Date(entry.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                 </span>
               </div>
               <div className="conv-text">{entry.text}</div>
