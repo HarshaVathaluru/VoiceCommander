@@ -8,20 +8,55 @@ import {
   WsEvent,
 } from '../types';
 
+const STORAGE_KEY = 'vc_backend_url';
+
+function normalizeUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, '');
+}
+
 function resolveEndpoints(): { baseUrl: string; wsUrl: string } {
-  // Optional override when the frontend is hosted on Vercel and connects to a remote/tunneled backend
+  if (typeof window !== 'undefined') {
+    // 1. One-tap mobile pairing via ?backend=https://xxxx.trycloudflare.com
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const paramUrl = params.get('backend');
+      if (paramUrl && /^https?:\/\//i.test(paramUrl.trim())) {
+        const cleaned = normalizeUrl(paramUrl);
+        localStorage.setItem(STORAGE_KEY, cleaned);
+        // Strip query param cleanly from address bar
+        params.delete('backend');
+        const nextSearch = params.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+        const wsBase = cleaned.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
+        return { baseUrl: cleaned, wsUrl: `${wsBase}/ws/events` };
+      }
+    } catch {}
+
+    // 2. Saved backend URL from Settings
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved && /^https?:\/\//i.test(saved.trim())) {
+        const cleaned = normalizeUrl(saved);
+        const wsBase = cleaned.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
+        return { baseUrl: cleaned, wsUrl: `${wsBase}/ws/events` };
+      }
+    } catch {}
+  }
+
+  // 3. Optional build-time override (Vercel VITE_BACKEND_URL env var)
   const envUrl = (import.meta as any).env?.VITE_BACKEND_URL as string | undefined;
   if (envUrl && envUrl.trim()) {
-    const cleaned = envUrl.trim().replace(/\/+$/, '');
+    const cleaned = normalizeUrl(envUrl);
     const wsBase = cleaned.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
-    return {
-      baseUrl: cleaned,
-      wsUrl: `${wsBase}/ws/events`,
-    };
+    return { baseUrl: cleaned, wsUrl: `${wsBase}/ws/events` };
   }
+
+  // 4. Same-origin when served directly by FastAPI backend (not Vite dev server / Vercel static host)
   if (typeof window !== 'undefined') {
     const { protocol, host } = window.location;
-    if ((protocol === 'http:' || protocol === 'https:') && !host.includes(':5173')) {
+    const isVercelStatic = host.endsWith('.vercel.app');
+    if ((protocol === 'http:' || protocol === 'https:') && !host.includes(':5173') && !isVercelStatic) {
       const wsProto = protocol === 'https:' ? 'wss:' : 'ws:';
       return {
         baseUrl: `${protocol}//${host}`,
@@ -29,13 +64,55 @@ function resolveEndpoints(): { baseUrl: string; wsUrl: string } {
       };
     }
   }
+
+  // 5. Default to local Windows PC backend (works on Chromium HTTPS via Private Network Access header)
   return {
     baseUrl: 'http://127.0.0.1:8000',
     wsUrl: 'ws://127.0.0.1:8000/ws/events',
   };
 }
 
-const { baseUrl: BASE_URL, wsUrl: WS_URL } = resolveEndpoints();
+let { baseUrl: BASE_URL, wsUrl: WS_URL } = resolveEndpoints();
+
+export function getBackendUrl(): string {
+  return BASE_URL;
+}
+
+export function setBackendUrl(rawUrl: string): string {
+  const cleaned = normalizeUrl(rawUrl);
+  if (cleaned) {
+    try { localStorage.setItem(STORAGE_KEY, cleaned); } catch {}
+  } else {
+    try { localStorage.removeItem(STORAGE_KEY); } catch {}
+  }
+  const next = resolveEndpoints();
+  BASE_URL = next.baseUrl;
+  WS_URL = next.wsUrl;
+  voiceSocket.reconnectNow();
+  return BASE_URL;
+}
+
+export function clearBackendUrl(): string {
+  try { localStorage.removeItem(STORAGE_KEY); } catch {}
+  const next = resolveEndpoints();
+  BASE_URL = next.baseUrl;
+  WS_URL = next.wsUrl;
+  voiceSocket.reconnectNow();
+  return BASE_URL;
+}
+
+export async function testBackendConnection(rawUrl: string): Promise<boolean> {
+  const target = normalizeUrl(rawUrl);
+  if (!/^https?:\/\//i.test(target)) return false;
+  try {
+    const res = await fetch(`${target}/health`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
 
 export class ApiService {
   static async checkHealth(): Promise<boolean> {
@@ -229,6 +306,18 @@ export class VoiceEventSocket {
   connect(): void {
     this.shouldReconnect = true;
     this._open();
+  }
+
+  reconnectNow(): void {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+    this.reconnectDelay = 1500;
+    if (this.shouldReconnect) {
+      this._open();
+    }
   }
 
   disconnect(): void {

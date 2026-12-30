@@ -49,6 +49,17 @@ export const ConversationStream: React.FC<Props> = ({ entries, interimTranscript
               </div>
               <div className="conv-text">{entry.text}</div>
 
+              {entry.linkUrl && (
+                <a
+                  href={entry.linkUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="conv-link-btn"
+                >
+                  Open Link ↗
+                </a>
+              )}
+
               {(entry.intent || entry.verificationStatus) && (
                 <div className="conv-badges">
                   {entry.intent && <span className="conv-chip chip-info">{entry.intent}</span>}

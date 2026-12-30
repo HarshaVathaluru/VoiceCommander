@@ -106,6 +106,7 @@ export interface ExecutionActionItem {
   action: string;
   execution_success: boolean;
   message: string;
+  url?: string;
   verification: {
     status: string;
     message: string;
@@ -158,6 +159,7 @@ export interface ConversationEntry {
   verificationStatus?: string;
   verificationMessage?: string;
   actionName?: string;
+  linkUrl?: string;
 }
 
 export interface ToastItem {

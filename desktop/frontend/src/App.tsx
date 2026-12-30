@@ -11,7 +11,15 @@ import {
   VoiceState,
   WsEvent,
 } from './types';
-import { ApiService, voiceSocket } from './services/api';
+import {
+  ApiService,
+  clearBackendUrl,
+  getBackendUrl,
+  setBackendUrl,
+  testBackendConnection,
+  voiceSocket,
+} from './services/api';
+import { runWebCommanderFallback } from './services/webFallback';
 import { useLiveSpeech, resolveSpeechLang } from './hooks/useLiveSpeech';
 import { ASTRA_THEMES, AstraOrb } from './components/AstraOrb';
 import { TransmissionStrip } from './components/TransmissionStrip';
@@ -82,6 +90,9 @@ export const App: React.FC = () => {
     mobile_url: string;
     lan_enabled: boolean;
   } | null>(null);
+  const [backendUrlInput, setBackendUrlInput] = useState<string>(() => getBackendUrl());
+  const isConnectedRef = useRef<boolean>(false);
+  isConnectedRef.current = isConnected;
   const isInsecureLan =
     typeof window !== 'undefined' &&
     window.isSecureContext === false &&
@@ -210,6 +221,7 @@ export const App: React.FC = () => {
         status: res.status,
         verificationStatus: primaryAct.verification?.status,
         verificationMessage: primaryAct.verification?.message,
+        linkUrl: primaryAct.url,
       });
     }
   }, [addEntry, pushToast]);
@@ -243,7 +255,20 @@ export const App: React.FC = () => {
     setPipelineStage('PLANNING');
     setPipelineDetail(`Understanding: ${transcript}`);
 
+    const execWebFallback = (cmd: string) => {
+      const { result, openUrl } = runWebCommanderFallback(cmd);
+      handleCommandOutcome(result);
+      if (openUrl && typeof window !== 'undefined') {
+        window.open(openUrl, '_blank', 'noopener,noreferrer');
+      }
+      setTimeout(() => finishTurn(), 250);
+    };
+
     try {
+      if (!isConnectedRef.current) {
+        execWebFallback(cleaned);
+        return;
+      }
       const res = await ApiService.sendVoiceCommand(transcript);
       handleCommandOutcome(res);
 
@@ -275,7 +300,12 @@ export const App: React.FC = () => {
         }
       }, fallbackMs);
     } catch (err: any) {
-      pushToast(err?.message || 'Voice command error', 'error');
+      // Seamless mobile/Vercel Web Mode fallback when backend is unreachable or returns 405
+      const { result, openUrl } = runWebCommanderFallback(cleaned);
+      handleCommandOutcome(result);
+      if (openUrl && typeof window !== 'undefined') {
+        window.open(openUrl, '_blank', 'noopener,noreferrer');
+      }
       finishTurn();
     } finally {
       fetchStatus();
@@ -588,6 +618,15 @@ export const App: React.FC = () => {
     addEntry({ role: 'user', text: cmd, source: 'text' });
 
     try {
+      if (!isConnectedRef.current) {
+        const { result, openUrl } = runWebCommanderFallback(cmd);
+        handleCommandOutcome(result);
+        if (openUrl && typeof window !== 'undefined') {
+          window.open(openUrl, '_blank', 'noopener,noreferrer');
+        }
+        finishTurn();
+        return;
+      }
       const res = await ApiService.sendCommand(cmd);
       handleCommandOutcome(res);
       if (ttsEnabledRef.current) {
@@ -604,13 +643,11 @@ export const App: React.FC = () => {
       }
       fetchStatus();
     } catch (err: any) {
-      pushToast(err?.message || 'Command failed', 'error');
-      addEntry({
-        role: 'assistant',
-        text: err?.message || 'Failed to reach backend.',
-        status: 'FAILED',
-        verificationStatus: 'FAILURE',
-      });
+      const { result, openUrl } = runWebCommanderFallback(cmd);
+      handleCommandOutcome(result);
+      if (openUrl && typeof window !== 'undefined') {
+        window.open(openUrl, '_blank', 'noopener,noreferrer');
+      }
       finishTurn();
     } finally {
       setIsSubmitting(false);
@@ -679,6 +716,60 @@ export const App: React.FC = () => {
       localStorage.setItem('vc_speech_lang', val);
     } catch {}
     pushToast(`Speech language: ${val === 'auto' ? `Auto (${resolveSpeechLang('auto')})` : val}`, 'info');
+  };
+
+  const handleSaveBackendUrl = async () => {
+    const trimmed = backendUrlInput.trim();
+    if (!trimmed) return;
+    if (!/^https?:\/\//i.test(trimmed)) {
+      pushToast('URL must start with http:// or https://', 'warning');
+      return;
+    }
+    const saved = setBackendUrl(trimmed);
+    setBackendUrlInput(saved);
+    const ok = await testBackendConnection(saved);
+    setIsConnected(ok);
+    if (ok) {
+      fetchStatus();
+      pushToast('Connected to PC backend', 'success');
+    } else {
+      pushToast('Saved, but backend unreachable right now (Web Mode active)', 'warning');
+    }
+  };
+
+  const handleResetBackendUrl = async () => {
+    const def = clearBackendUrl();
+    setBackendUrlInput(def);
+    const ok = await testBackendConnection(def);
+    setIsConnected(ok);
+    if (ok) fetchStatus();
+    pushToast('Backend URL reset to default', 'info');
+  };
+
+  const handleCopyPairLink = async () => {
+    const target = backendUrlInput.trim().replace(/\/+$/, '');
+    if (!target || /127\.0\.0\.1|localhost/i.test(target)) {
+      pushToast('Enter your HTTPS tunnel or LAN URL first to pair your phone', 'warning');
+      return;
+    }
+    const pairUrl = `${window.location.origin}/?backend=${encodeURIComponent(target)}`;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(pairUrl);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = pairUrl;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      pushToast('Mobile pairing link copied!', 'success');
+    } catch {
+      pushToast(`Open ${pairUrl} on your phone`, 'info');
+    }
   };
 
   const handleCopyMobileUrl = async () => {
@@ -788,13 +879,11 @@ export const App: React.FC = () => {
             <div className="astra-brand-name">AI Voice Commander</div>
             <div className="astra-brand-meta">
               <span className={`conn-dot ${isConnected ? 'conn-online' : 'conn-offline'}`} />
-              <span>{isConnected ? (engineMode === 'live' ? 'Astra Live' : 'Whisper') : 'Offline'}</span>
-              {isConnected && (
-                <span className="hide-xs">
-                  <span className="meta-sep"> · </span>
-                  <span>{modelInfo.hasKey ? 'Hybrid AI' : 'Local'}</span>
-                </span>
-              )}
+              <span>{isConnected ? (engineMode === 'live' ? 'Astra Live' : 'Whisper') : 'Web Mode'}</span>
+              <span className="hide-xs">
+                <span className="meta-sep"> · </span>
+                <span>{isConnected ? (modelInfo.hasKey ? 'Hybrid AI' : 'PC Ready') : 'No PC Linked'}</span>
+              </span>
             </div>
           </div>
         </div>
@@ -1118,6 +1207,36 @@ export const App: React.FC = () => {
                 <ScreenPreview active={activeDrawer === 'vision'} />
               ) : (
                 <div className="settings-stack">
+                  <div className="drawer-section">
+                    <span className="drawer-title">PC Backend Connection</span>
+                    <div className="settings-row">
+                      <input
+                        type="url"
+                        className="glass-input"
+                        value={backendUrlInput}
+                        onChange={(e) => setBackendUrlInput(e.target.value)}
+                        placeholder="https://xxxx.trycloudflare.com"
+                        aria-label="PC backend URL"
+                      />
+                      <button type="button" className="pill-btn pill-btn-active" onClick={handleSaveBackendUrl}>
+                        Connect
+                      </button>
+                    </div>
+                    <div className="settings-row-wrap">
+                      <button type="button" className="pill-btn" onClick={handleCopyPairLink}>
+                        Copy Phone Pair Link
+                      </button>
+                      <button type="button" className="pill-btn" onClick={handleResetBackendUrl}>
+                        Reset
+                      </button>
+                    </div>
+                    <p className="settings-hint">
+                      {isConnected
+                        ? 'Connected to your Windows PC — local apps, clicks, OCR, and voice control are active.'
+                        : 'Web Mode active (opens websites & searches directly on phone/desktop). Connect your PC backend URL above to launch local Windows apps.'}
+                    </p>
+                  </div>
+
                   <div className="drawer-section">
                     <span className="drawer-title">Agent State</span>
                     <div className="settings-grid">
