@@ -1,0 +1,25 @@
+{
+  "voice": {
+    "wake_phrase": "Hey Commander",
+    "enabled": true,
+    "sample_rate": 16000,
+    "silence_threshold_sec": 1.5,
+    "speech_model_size": "base.en",
+    "tts_rate": 180,
+    "tts_volume": 0.9
+  },
+  "perception": {
+    "max_screen_staleness_sec": 5.0,
+    "preview_quality": 70
+  },
+  "safety": {
+    "require_approval_for_high_risk": true,
+    "approval_timeout_sec": 30.0
+  },
+  "reasoning": {
+    "provider": "gemini",
+    "gemini_model": "gemini-2.5-flash",
+    "temperature": 0.1
+  }
+}
+

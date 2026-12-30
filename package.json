@@ -1,0 +1,19 @@
+{
+  "name": "ai-voice-commander",
+  "version": "1.0.0",
+  "description": "Universal Desktop Operator - Continuous voice-controlled Windows desktop agent",
+  "main": "dist/electron/main.js",
+  "scripts": {
+    "start": "cmd /c \"set ELECTRON_RUN_AS_NODE=&& electron .\"",
+    "backend": "call .venv\\Scripts\\activate && python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000",
+    "test": "call .venv\\Scripts\\activate && pytest tests -v",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build:frontend": "npm run build --prefix desktop/frontend",
+    "build": "npm run build:frontend && npm run build:electron"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "electron": "^29.4.6",
+    "typescript": "^5.4.2"
+  }
+}

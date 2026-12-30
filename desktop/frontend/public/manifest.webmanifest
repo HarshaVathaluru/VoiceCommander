@@ -1,0 +1,11 @@
+{
+  "name": "AI Voice Commander",
+  "short_name": "Voice Commander",
+  "description": "Live desktop & mobile voice assistant powered by Hybrid AI.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#060912",
+  "theme_color": "#060912",
+  "icons": []
+}
