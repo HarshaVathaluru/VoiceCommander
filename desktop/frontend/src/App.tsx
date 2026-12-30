@@ -19,7 +19,7 @@ import {
   testBackendConnection,
   voiceSocket,
 } from './services/api';
-import { runWebCommanderFallback } from './services/webFallback';
+import { isMobileBrowser, runWebCommanderFallback } from './services/webFallback';
 import { useLiveSpeech, resolveSpeechLang } from './hooks/useLiveSpeech';
 import { ASTRA_THEMES, AstraOrb } from './components/AstraOrb';
 import { TransmissionStrip } from './components/TransmissionStrip';
@@ -113,6 +113,8 @@ export const App: React.FC = () => {
   const speakingFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const interruptedAtRef = useRef<number>(0);
   const lastAssistantTextRef = useRef<{ text: string; ts: number }>({ text: '', ts: 0 });
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const isMobile = isMobileBrowser();
 
   const pushToast = useCallback((message: string, kind: ToastItem['kind'] = 'info') => {
     const id = nextId('toast');
@@ -256,10 +258,16 @@ export const App: React.FC = () => {
     setPipelineDetail(`Understanding: ${transcript}`);
 
     const execWebFallback = (cmd: string) => {
-      const { result, openUrl } = runWebCommanderFallback(cmd);
+      const { result, openUrl, triggerCamera } = runWebCommanderFallback(cmd);
       handleCommandOutcome(result);
-      if (openUrl && typeof window !== 'undefined') {
-        window.open(openUrl, '_blank', 'noopener,noreferrer');
+      if (triggerCamera) {
+        cameraInputRef.current?.click();
+      } else if (openUrl && typeof window !== 'undefined') {
+        if (openUrl.startsWith('intent:') || openUrl.startsWith('tel:') || openUrl.startsWith('sms:') || openUrl.startsWith('mailto:')) {
+          window.location.href = openUrl;
+        } else {
+          window.open(openUrl, '_blank', 'noopener,noreferrer');
+        }
       }
       setTimeout(() => finishTurn(), 250);
     };
@@ -301,10 +309,16 @@ export const App: React.FC = () => {
       }, fallbackMs);
     } catch (err: any) {
       // Seamless mobile/Vercel Web Mode fallback when backend is unreachable or returns 405
-      const { result, openUrl } = runWebCommanderFallback(cleaned);
+      const { result, openUrl, triggerCamera } = runWebCommanderFallback(cleaned);
       handleCommandOutcome(result);
-      if (openUrl && typeof window !== 'undefined') {
-        window.open(openUrl, '_blank', 'noopener,noreferrer');
+      if (triggerCamera) {
+        cameraInputRef.current?.click();
+      } else if (openUrl && typeof window !== 'undefined') {
+        if (openUrl.startsWith('intent:') || openUrl.startsWith('tel:') || openUrl.startsWith('sms:') || openUrl.startsWith('mailto:')) {
+          window.location.href = openUrl;
+        } else {
+          window.open(openUrl, '_blank', 'noopener,noreferrer');
+        }
       }
       finishTurn();
     } finally {
@@ -619,10 +633,16 @@ export const App: React.FC = () => {
 
     try {
       if (!isConnectedRef.current) {
-        const { result, openUrl } = runWebCommanderFallback(cmd);
+        const { result, openUrl, triggerCamera } = runWebCommanderFallback(cmd);
         handleCommandOutcome(result);
-        if (openUrl && typeof window !== 'undefined') {
-          window.open(openUrl, '_blank', 'noopener,noreferrer');
+        if (triggerCamera) {
+          cameraInputRef.current?.click();
+        } else if (openUrl && typeof window !== 'undefined') {
+          if (openUrl.startsWith('intent:') || openUrl.startsWith('tel:') || openUrl.startsWith('sms:') || openUrl.startsWith('mailto:')) {
+            window.location.href = openUrl;
+          } else {
+            window.open(openUrl, '_blank', 'noopener,noreferrer');
+          }
         }
         finishTurn();
         return;
@@ -965,7 +985,7 @@ export const App: React.FC = () => {
                 ) : (
                   <span className="caption-muted">
                     {turnPhase === 'idle' && engineMode === 'live' && turnMode === 'tap'
-                      ? 'Tap orb or press SPACE to speak (auto-cuts when you pause)'
+                      ? (isMobile ? 'Tap orb or mic to speak' : 'Tap orb or press SPACE to speak (auto-cuts when you pause)')
                       : turnPhase === 'listening' && turnMode === 'wake'
                       ? `Waiting for "${status?.wake_phrase || 'Hey Commander'}"...`
                       : theme.hint}
@@ -982,7 +1002,7 @@ export const App: React.FC = () => {
 
             {/* Voice Control Pill Bar */}
             <div className="voice-pill-bar">
-              {liveSpeech.isSupported && (
+              {liveSpeech.isSupported && isConnected && (
                 <div className="segmented-toggle" role="group" aria-label="Voice engine mode">
                   <button
                     type="button"
@@ -1405,6 +1425,16 @@ export const App: React.FC = () => {
           </aside>
         )}
       </div>
+
+      {/* Hidden native camera input triggered by "open camera" on phones */}
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        style={{ display: 'none' }}
+        aria-hidden="true"
+      />
 
       {/* Toast Notifications */}
       {toasts.length > 0 && (

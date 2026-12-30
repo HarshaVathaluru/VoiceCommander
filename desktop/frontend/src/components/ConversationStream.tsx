@@ -52,11 +52,11 @@ export const ConversationStream: React.FC<Props> = ({ entries, interimTranscript
               {entry.linkUrl && (
                 <a
                   href={entry.linkUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  target={entry.linkUrl.startsWith('intent:') || entry.linkUrl.startsWith('tel:') || entry.linkUrl.startsWith('sms:') || entry.linkUrl.startsWith('mailto:') ? undefined : '_blank'}
+                  rel={entry.linkUrl.startsWith('intent:') || entry.linkUrl.startsWith('tel:') || entry.linkUrl.startsWith('sms:') || entry.linkUrl.startsWith('mailto:') ? undefined : 'noopener noreferrer'}
                   className="conv-link-btn"
                 >
-                  Open Link ↗
+                  {entry.linkUrl.startsWith('intent:') ? 'Open App ↗' : entry.linkUrl.startsWith('tel:') ? 'Dial Now ↗' : entry.linkUrl.startsWith('sms:') ? 'Open Messages ↗' : entry.linkUrl.startsWith('mailto:') ? 'Open Email ↗' : 'Open Link ↗'}
                 </a>
               )}
 
