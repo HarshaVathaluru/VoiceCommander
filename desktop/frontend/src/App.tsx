@@ -257,8 +257,8 @@ export const App: React.FC = () => {
     setPipelineStage('PLANNING');
     setPipelineDetail(`Understanding: ${transcript}`);
 
-    const execWebFallback = (cmd: string) => {
-      const { result, openUrl, triggerCamera } = runWebCommanderFallback(cmd);
+    const execWebFallback = async (cmd: string) => {
+      const { result, openUrl, triggerCamera } = await runWebCommanderFallback(cmd);
       handleCommandOutcome(result);
       if (triggerCamera) {
         cameraInputRef.current?.click();
@@ -274,7 +274,7 @@ export const App: React.FC = () => {
 
     try {
       if (!isConnectedRef.current) {
-        execWebFallback(cleaned);
+        await execWebFallback(cleaned);
         return;
       }
       const res = await ApiService.sendVoiceCommand(transcript);
@@ -308,8 +308,8 @@ export const App: React.FC = () => {
         }
       }, fallbackMs);
     } catch (err: any) {
-      // Seamless mobile/Vercel Web Mode fallback when backend is unreachable or returns 405
-      const { result, openUrl, triggerCamera } = runWebCommanderFallback(cleaned);
+      // Seamless dynamic Web/Mobile fallback when backend is unreachable or returns 405
+      const { result, openUrl, triggerCamera } = await runWebCommanderFallback(cleaned);
       handleCommandOutcome(result);
       if (triggerCamera) {
         cameraInputRef.current?.click();
@@ -633,7 +633,7 @@ export const App: React.FC = () => {
 
     try {
       if (!isConnectedRef.current) {
-        const { result, openUrl, triggerCamera } = runWebCommanderFallback(cmd);
+        const { result, openUrl, triggerCamera } = await runWebCommanderFallback(cmd);
         handleCommandOutcome(result);
         if (triggerCamera) {
           cameraInputRef.current?.click();
@@ -663,10 +663,16 @@ export const App: React.FC = () => {
       }
       fetchStatus();
     } catch (err: any) {
-      const { result, openUrl } = runWebCommanderFallback(cmd);
+      const { result, openUrl, triggerCamera } = await runWebCommanderFallback(cmd);
       handleCommandOutcome(result);
-      if (openUrl && typeof window !== 'undefined') {
-        window.open(openUrl, '_blank', 'noopener,noreferrer');
+      if (triggerCamera) {
+        cameraInputRef.current?.click();
+      } else if (openUrl && typeof window !== 'undefined') {
+        if (openUrl.startsWith('intent:') || openUrl.startsWith('tel:') || openUrl.startsWith('sms:') || openUrl.startsWith('mailto:')) {
+          window.location.href = openUrl;
+        } else {
+          window.open(openUrl, '_blank', 'noopener,noreferrer');
+        }
       }
       finishTurn();
     } finally {
