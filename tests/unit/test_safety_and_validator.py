@@ -14,9 +14,13 @@ def test_allowlisted_actions_accepted():
             "action": action,
             "target": {"description": "Test target"},
             "parameters": {
-                "text": "sample" if action == "type_text" else None,
+                "text": "sample" if action in ("type_text", "uia_type") else None,
                 "key": "enter" if action == "press_key" else None,
                 "app_name": "notepad" if action == "launch_app" else None,
+                "element_name": "Save" if action in ("uia_click", "uia_type") else None,
+                "query": "Downloads" if action in ("file_open", "file_find") else None,
+                "path": "Desktop/test.txt" if action in ("file_create", "file_read", "file_delete") else None,
+                "level": 50 if action == "set_brightness" else None,
             },
         }
         # Filter None values in params
