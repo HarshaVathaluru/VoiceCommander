@@ -251,10 +251,26 @@ export function useLiveSpeech({
     finalChunksRef.current = '';
     latestInterimRef.current = '';
     let cancelled = false;
+    let retries = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     const resolvedLang = resolveSpeechLang(lang);
+
+    const scheduleRestart = (delayMs: number) => {
+      if (cancelled || committedRef.current) return;
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => {
+        if (!cancelled && !committedRef.current) {
+          if (typeof document !== 'undefined' && document.hidden) {
+            return; // visibilitychange will re-trigger when tab returns to foreground
+          }
+          startTurn();
+        }
+      }, delayMs);
+    };
 
     const startTurn = () => {
       if (cancelled || committedRef.current) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const rec = new Ctor();
         rec.continuous = true;
@@ -264,6 +280,7 @@ export function useLiveSpeech({
 
         rec.onstart = () => {
           if (cancelled) return;
+          retries = 0;
           setIsListening(true);
           setLiveError(null);
         };
@@ -326,7 +343,12 @@ export function useLiveSpeech({
             stopRecognition();
             return;
           }
+          // Transient Android Chrome errors ('audio-capture', 'network') -> retry cleanly
           setLiveError(`Live speech: ${err}`);
+          if (retries < 3) {
+            retries += 1;
+            scheduleRestart(450 * retries);
+          }
         };
 
         rec.onend = () => {
@@ -340,11 +362,7 @@ export function useLiveSpeech({
             return;
           }
           setIsListening(false);
-          setTimeout(() => {
-            if (!cancelled && !committedRef.current) {
-              startTurn();
-            }
-          }, 220);
+          scheduleRestart(350);
         };
 
         recRef.current = rec;
@@ -352,13 +370,30 @@ export function useLiveSpeech({
       } catch (err: any) {
         setLiveError(err?.message || 'Speech recognition failed');
         setIsListening(false);
+        if (retries < 3) {
+          retries += 1;
+          scheduleRestart(500 * retries);
+        }
       }
     };
+
+    const onVisibility = () => {
+      if (!document.hidden && !cancelled && !committedRef.current && !recRef.current) {
+        scheduleRestart(350);
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
 
     startTurn();
 
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
       stopRecognition();
     };
   }, [active, lang, commitTurn, stopRecognition]);

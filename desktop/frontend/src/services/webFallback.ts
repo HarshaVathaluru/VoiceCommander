@@ -19,9 +19,29 @@ function detectPlatform(): 'android' | 'ios' | 'desktop' {
   return 'desktop';
 }
 
-function buildAndroidIntent(pkg: string, fallbackUrl?: string): string {
-  const fb = fallbackUrl || `https://play.google.com/store/apps/details?id=${pkg}`;
-  return `intent://#Intent;package=${pkg};action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;S.browser_fallback_url=${encodeURIComponent(fb)};end`;
+/**
+ * Builds an Android Chrome intent:// URI that opens an INSTALLED app directly
+ * WITHOUT hijacking to Google Play Store (omits S.browser_fallback_url).
+ */
+function buildAndroidAppIntent(pkg?: string, appUri?: string): string | undefined {
+  if (appUri && /^[a-z][a-z0-9+.\-]*:\/\//i.test(appUri)) {
+    const schemeMatch = appUri.match(/^([a-z][a-z0-9+.\-]*):\/\/(.*)$/i);
+    if (schemeMatch) {
+      const scheme = schemeMatch[1];
+      const rest = schemeMatch[2] || '';
+      if (/^https?$/i.test(scheme)) {
+        return pkg ? `intent://${rest}#Intent;scheme=${scheme};package=${pkg};end` : appUri;
+      }
+      return pkg
+        ? `intent://${rest}#Intent;scheme=${scheme};package=${pkg};end`
+        : appUri;
+    }
+  }
+  if (pkg) {
+    // Launch package directly without Play Store redirect
+    return `intent://#Intent;package=${pkg};end`;
+  }
+  return undefined;
 }
 
 function makeWebResult(
@@ -44,7 +64,7 @@ function makeWebResult(
           message,
           verification: {
             status: status === 'COMPLETED' ? 'SUCCESS' : 'INCONCLUSIVE',
-            message: url ? 'Tap button below if blocked by browser' : 'Web Mode',
+            message: url ? 'Tap button below to open directly' : 'Web Mode',
           },
           url,
         } as any,
@@ -55,9 +75,9 @@ function makeWebResult(
 
 /**
  * Dynamic, zero-hardcoded-list Web & Mobile command resolver.
- * 1. Handles standard device URI schemes (camera capture, tel:, sms:, mailto:, maps, domains, time/date).
- * 2. Calls Vercel's /api/resolve AI endpoint dynamically for ANY app, website, search, or question.
- * 3. If /api/resolve has no GEMINI_API_KEY configured yet, falls back dynamically to Play Store / Google search.
+ * 1. Standard device URI schemes (camera capture, tel:, sms:, mailto:, maps, domains, time/date).
+ * 2. Vercel serverless /api/resolve (Gemini AI) for ANY app, website, search, or question.
+ * 3. Direct Android intent:// launcher WITHOUT Play Store hijacking when opening installed apps.
  */
 export async function runWebCommanderFallback(rawCommand: string): Promise<WebFallbackOutcome> {
   const platform = detectPlatform();
@@ -75,7 +95,7 @@ export async function runWebCommanderFallback(rawCommand: string): Promise<WebFa
     return makeWebResult('Empty command', 'Tap the mic and speak a command.');
   }
 
-  // Standard local device clocks (no network needed)
+  // Standard local device clocks
   if (/what(?:'s| is) the time|current time|time now|tell me the time/.test(text)) {
     return makeWebResult('Tell time', `It's ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`);
   }
@@ -83,7 +103,7 @@ export async function runWebCommanderFallback(rawCommand: string): Promise<WebFa
     return makeWebResult('Tell date', `Today is ${new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}.`);
   }
 
-  // Standard browser/OS hardware & URI schemes (no hardcoded app catalog!)
+  // Standard OS hardware & URI schemes
   if (isMobile && (/^(?:open|launch|start)\s+(?:the\s+|my\s+)?camera$/.test(text) || text === 'camera')) {
     return makeWebResult('Open Camera', 'Opening your phone camera…', undefined, 'COMPLETED', true);
   }
@@ -113,53 +133,77 @@ export async function runWebCommanderFallback(rawCommand: string): Promise<WebFa
     return makeWebResult(`Open ${domM[1]}`, `Opening ${domM[1]}`, `https://${domM[1]}`);
   }
 
-  // 1. Dynamic AI resolver via Vercel serverless /api/resolve (works for ANY app, site, search, or question!)
-  try {
-    const resp = await fetch('/api/resolve', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ command: trimmed, platform }),
-      signal: AbortSignal.timeout(8000),
-    });
-    if (resp.ok) {
-      const data = await resp.json();
-      let finalUrl: string | undefined = data.url;
-      if (isAndroid && data.android_package) {
-        finalUrl = buildAndroidIntent(data.android_package, data.url);
+  // 1. Dynamic AI resolver via Vercel serverless /api/resolve (retry once on transient timeout/5xx)
+  let missingKey = false;
+  let apiError = '';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const resp = await fetch('/api/resolve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command: trimmed, platform }),
+        signal: AbortSignal.timeout(12000),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        let finalUrl: string | undefined = data.url;
+        if (isAndroid && (data.android_package || data.app_uri)) {
+          // Prefer launching the INSTALLED app directly without forcing Play Store redirect!
+          const intentUrl = buildAndroidAppIntent(data.android_package, data.app_uri);
+          if (intentUrl) finalUrl = intentUrl;
+        } else if (platform === 'ios' && data.app_uri) {
+          finalUrl = data.app_uri;
+        }
+        return makeWebResult(
+          data.intent || 'Command',
+          data.message || 'Done.',
+          finalUrl,
+          data.status || 'COMPLETED',
+          Boolean(data.trigger_camera && isMobile),
+        );
       }
-      return makeWebResult(
-        data.intent || 'Command',
-        data.message || 'Done.',
-        finalUrl,
-        data.status || 'COMPLETED',
-        Boolean(data.trigger_camera && isMobile),
-      );
+      if (resp.status === 503) {
+        try {
+          const errJson = await resp.json();
+          if (errJson?.missing_key) {
+            missingKey = true;
+            break;
+          }
+        } catch {}
+        missingKey = true;
+        break;
+      }
+      apiError = `HTTP ${resp.status}`;
+    } catch (e: any) {
+      apiError = e?.name === 'TimeoutError' ? 'timeout' : 'network';
     }
-  } catch {
-    // Fall through cleanly to dynamic search below
   }
 
-  // 2. Dynamic no-key fallback: Play Store app lookup on Android, Google search everywhere else
+  // 2. Honest fallback without misblaming GEMINI_API_KEY unless the server actually reported 503 missing_key
+  if (missingKey) {
+    return makeWebResult(
+      'API Key Missing',
+      `Set GEMINI_API_KEY in Vercel → Settings → Environment Variables and redeploy to enable dynamic AI resolution.`,
+      `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`,
+      'FAILED',
+    );
+  }
+
   const openM = text.match(/^(?:open|launch|start|play)\s+(?:the\s+|my\s+)?(.+?)(?:\s+app)?$/);
   if (openM) {
     const target = openM[1].trim();
-    if (isAndroid) {
-      return makeWebResult(
-        `Open ${target}`,
-        `Tap below to find or launch "${target}" via Google Play Store (add GEMINI_API_KEY in Vercel to resolve apps & sites directly with AI).`,
-        `https://play.google.com/store/search?q=${encodeURIComponent(target)}&c=apps`,
-      );
-    }
     return makeWebResult(
-      `Search ${target}`,
-      `Searching for "${target}" (add GEMINI_API_KEY in Vercel to resolve URLs & answers dynamically with AI).`,
+      `Find ${target}`,
+      `AI resolver hit a temporary error (${apiError || 'unavailable'}). Tap below to search "${target}".`,
       `https://www.google.com/search?q=${encodeURIComponent(target)}`,
+      'FAILED',
     );
   }
 
   return makeWebResult(
     `Search "${trimmed}"`,
-    `Searching the web for "${trimmed}" (add GEMINI_API_KEY in Vercel for full AI answers & direct app resolution).`,
+    `AI resolver hit a temporary error (${apiError || 'unavailable'}). Tap below to search.`,
     `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`,
+    'FAILED',
   );
 }

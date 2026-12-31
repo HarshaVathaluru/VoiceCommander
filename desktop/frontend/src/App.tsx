@@ -263,13 +263,14 @@ export const App: React.FC = () => {
       if (triggerCamera) {
         cameraInputRef.current?.click();
       } else if (openUrl && typeof window !== 'undefined') {
-        if (openUrl.startsWith('intent:') || openUrl.startsWith('tel:') || openUrl.startsWith('sms:') || openUrl.startsWith('mailto:')) {
+        if (/^(intent|tel|sms|mailto|geo):/i.test(openUrl) || !/^https?:/i.test(openUrl)) {
           window.location.href = openUrl;
         } else {
           window.open(openUrl, '_blank', 'noopener,noreferrer');
         }
       }
-      setTimeout(() => finishTurn(), 250);
+      // Give Android Chrome ~600ms cooldown after releasing the previous mic session
+      setTimeout(() => finishTurn(), isMobile ? 600 : 280);
     };
 
     try {
@@ -322,7 +323,7 @@ export const App: React.FC = () => {
       }
       finishTurn();
     } finally {
-      fetchStatus();
+      if (isConnectedRef.current) fetchStatus();
     }
   }, [addEntry, clearSpeakingFallback, fetchStatus, finishTurn, handleCommandOutcome, pushToast]);
 
@@ -420,8 +421,38 @@ export const App: React.FC = () => {
       .then((info) => setNetworkInfo(info))
       .catch(() => {});
 
-    const interval = setInterval(fetchStatus, 5000);
-    voiceSocket.connect();
+    // Recover cleanly when returning from another app/tab (fixes frozen mic on Android/iOS)
+    const recoverOnReturn = () => {
+      if (document.hidden) return;
+      if (turnPhaseRef.current === 'processing' || turnPhaseRef.current === 'speaking') {
+        clearSpeakingFallback();
+        finishTurn();
+      } else if (turnPhaseRef.current === 'listening' && turnModeRef.current === 'auto' && !isLiveMutedRef.current) {
+        // Gently bounce turnPhase so Web Speech restarts cleanly on Android Chrome
+        setTurnPhase('idle');
+        setTimeout(() => {
+          if (!document.hidden && turnModeRef.current === 'auto' && !isLiveMutedRef.current) {
+            setTurnPhase('listening');
+            setLiveVoiceState('LISTENING');
+          }
+        }, 420);
+      }
+    };
+    document.addEventListener('visibilitychange', recoverOnReturn);
+    window.addEventListener('pageshow', recoverOnReturn);
+
+    // On mobile Vercel with no custom backend saved, skip 5s polling of unreachable localhost:8000
+    const isVercelDefaultMobile =
+      isMobile &&
+      window.location.hostname.endsWith('.vercel.app') &&
+      /127\.0\.0\.1|localhost/i.test(getBackendUrl());
+
+    const interval = setInterval(() => {
+      if (!isVercelDefaultMobile) fetchStatus();
+    }, 5000);
+    if (!isVercelDefaultMobile) {
+      voiceSocket.connect();
+    }
 
     const unsubscribe = voiceSocket.subscribe((msg: WsEvent) => {
       if (msg.event === 'connected') {
@@ -478,6 +509,8 @@ export const App: React.FC = () => {
     return () => {
       clearInterval(interval);
       clearSpeakingFallback();
+      document.removeEventListener('visibilitychange', recoverOnReturn);
+      window.removeEventListener('pageshow', recoverOnReturn);
       unsubscribe();
       voiceSocket.disconnect();
     };

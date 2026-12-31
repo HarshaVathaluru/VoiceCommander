@@ -49,16 +49,28 @@ export const ConversationStream: React.FC<Props> = ({ entries, interimTranscript
               </div>
               <div className="conv-text">{entry.text}</div>
 
-              {entry.linkUrl && (
-                <a
-                  href={entry.linkUrl}
-                  target={entry.linkUrl.startsWith('intent:') || entry.linkUrl.startsWith('tel:') || entry.linkUrl.startsWith('sms:') || entry.linkUrl.startsWith('mailto:') ? undefined : '_blank'}
-                  rel={entry.linkUrl.startsWith('intent:') || entry.linkUrl.startsWith('tel:') || entry.linkUrl.startsWith('sms:') || entry.linkUrl.startsWith('mailto:') ? undefined : 'noopener noreferrer'}
-                  className="conv-link-btn"
-                >
-                  {entry.linkUrl.startsWith('intent:') ? 'Open App ↗' : entry.linkUrl.startsWith('tel:') ? 'Dial Now ↗' : entry.linkUrl.startsWith('sms:') ? 'Open Messages ↗' : entry.linkUrl.startsWith('mailto:') ? 'Open Email ↗' : 'Open Link ↗'}
-                </a>
-              )}
+              {entry.linkUrl && (() => {
+                const isWebHttp = /^https?:\/\//i.test(entry.linkUrl);
+                const label = entry.linkUrl.startsWith('intent:') || !isWebHttp
+                  ? entry.linkUrl.startsWith('tel:')
+                    ? 'Dial Now ↗'
+                    : entry.linkUrl.startsWith('sms:')
+                    ? 'Open Messages ↗'
+                    : entry.linkUrl.startsWith('mailto:')
+                    ? 'Open Email ↗'
+                    : 'Open App ↗'
+                  : 'Open Link ↗';
+                return (
+                  <a
+                    href={entry.linkUrl}
+                    target={isWebHttp ? '_blank' : undefined}
+                    rel={isWebHttp ? 'noopener noreferrer' : undefined}
+                    className="conv-link-btn"
+                  >
+                    {label}
+                  </a>
+                );
+              })()}
 
               {(entry.intent || entry.verificationStatus) && (
                 <div className="conv-badges">
