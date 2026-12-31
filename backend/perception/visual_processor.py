@@ -255,15 +255,21 @@ class VisualProcessor:
             and not (is_result_item and in_ad_band(ln.top + ln.height // 2))
         ] if ocr_lines else []
 
-        # 0. Strict handling for "skip" / "skip ad" / "skip ads" (NEVER fuzzy-click unrelated text!)
+        # 0. Strict handling for "skip" / "skip ad" / "skip ads" (NEVER click own chat bubble or unrelated text!)
         if desc in ("skip", "skip ad", "skip ads", "skip button"):
-            skip_candidates = [
-                ln for ln in ocr_lines
-                if "skip" in (ln.text or "").lower()
-                and ln.left >= win_l
-                and ln.left < win_r
-                and (ln.top + ln.height // 2) < taskbar_top
-            ]
+            skip_candidates = []
+            for ln in ocr_lines:
+                raw_t = (ln.text or "").strip()
+                low_t = raw_t.lower()
+                if "skip" not in low_t:
+                    continue
+                # Ignore chat transcript lines like "Click on Skip." or long sentences
+                if len(low_t) > 16 or any(bad in low_t for bad in ("click on", "clicked", "commander", "performed", "voice")):
+                    continue
+                if not re.match(r"^(?:skip(?:\s+ads?)?|skip\s*[>|⏭▸▶\]]*)$", re.sub(r"[^a-z0-9\s>|]", "", low_t).strip()):
+                    continue
+                if ln.left >= win_l and ln.left < win_r and (ln.top + ln.height // 2) < win_b:
+                    skip_candidates.append(ln)
             if skip_candidates:
                 # Prefer bottom-rightmost "Skip" / "Skip Ad" button inside the video player
                 skip_candidates.sort(key=lambda ln: (ln.left + ln.width, ln.top), reverse=True)

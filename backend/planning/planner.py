@@ -179,7 +179,12 @@ class TaskOrchestrator:
                 if not coords or not coords.get("x"):
                     desc_low = (proposal.target.description or "").lower()
                     is_browser_target = bool(prop_dict.get("parameters", {}).get("ordinal")) or any(
-                        k in desc_low for k in ("song", "video", "result", "product", "item", "add to cart", "add to bag", "buy now", "first", "second", "third")
+                        k in desc_low
+                        for k in (
+                            "song", "video", "result", "product", "item",
+                            "add to cart", "add to bag", "buy now", "first", "second", "third",
+                            "skip", "subscribe", "like", "watch", "next", "login", "sign in", "unmute", "mute",
+                        )
                     )
                     # If speaking from Voice Commander dashboard or non-browser window, focus working browser FIRST
                     # so we ALWAYS click inside YouTube/Flipkart/Chrome with exact window bounds!
