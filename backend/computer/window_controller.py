@@ -185,6 +185,55 @@ def _collect_installed_shortcuts() -> List[Tuple[str, str]]:
     return entries
 
 
+_START_APPS_CACHE: Tuple[float, List[Tuple[str, str]]] = (0.0, [])
+
+
+def _collect_start_apps() -> List[Tuple[str, str]]:
+    """
+    Dynamically discovers ALL installed Windows Desktop & Microsoft Store (UWP/MSIX) apps
+    via PowerShell Get-StartApps (cached in RAM for 120s, zero hardcoded app lists).
+    Returns list of (display_name, 'shell:AppsFolder\\<AppID>').
+    """
+    global _START_APPS_CACHE
+    now = time.time()
+    if _START_APPS_CACHE[1] and (now - _START_APPS_CACHE[0]) < 120.0:
+        return _START_APPS_CACHE[1]
+
+    entries: List[Tuple[str, str]] = []
+    try:
+        import json
+        proc = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=18,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            data = json.loads(proc.stdout)
+            if isinstance(data, dict):
+                data = [data]
+            for item in data:
+                name = str(item.get("Name") or "").strip()
+                app_id = str(item.get("AppID") or "").strip()
+                if name and app_id and not any(skip in name.lower() for skip in ("uninstall", "updater", "setup")):
+                    entries.append((name, f"shell:AppsFolder\\{app_id}"))
+        if entries:
+            _START_APPS_CACHE = (now, entries)
+            logger.info("Indexed %d installed Windows Start apps.", len(entries))
+    except Exception as e:
+        logger.warning("Get-StartApps discovery skipped: %s", e)
+    return entries
+
+
 def find_and_resolve_app(app_name: str) -> Optional[str]:
     """
     Dynamically finds any executable or shortcut on the user's Windows PC.
@@ -225,8 +274,8 @@ def find_and_resolve_app(app_name: str) -> Optional[str]:
             except Exception:
                 pass
 
-    # 2. Scan installed Start Menu / Desktop / Programs shortcuts
-    shortcuts = _collect_installed_shortcuts()
+    # 2. Scan installed Start Menu / Desktop / Programs shortcuts + UWP/Store StartApps
+    shortcuts = _collect_installed_shortcuts() + _collect_start_apps()
     query_tokens = [t for t in core_query.split() if len(t) >= 2]
 
     best_path: Optional[str] = None
@@ -239,7 +288,7 @@ def find_and_resolve_app(app_name: str) -> Optional[str]:
         if not compact_stem:
             continue
 
-        # Exact normalized match (e.g. "vize draw" == "vizedraw")
+        # Exact normalized match (e.g. "vize draw" == "vizedraw", "whatsapp" == "WhatsApp")
         if compact_query in (compact_stem, core_stem):
             return _resolve_shortcut(path) if path.lower().endswith(".lnk") else path
 
@@ -472,8 +521,8 @@ class WindowController:
         return {"status": "opened_url", "url": url, "app": "browser", "mode": "shell"}
 
     def _launch_target(self, target: str) -> bool:
-        """Reliably launches a local binary, shortcut (.lnk), or Windows protocol."""
-        if target.endswith(":"):
+        """Reliably launches a local binary, shortcut (.lnk), UWP shell:AppsFolder, or Windows protocol."""
+        if target.startswith("shell:AppsFolder\\") or target.endswith(":"):
             try:
                 subprocess.Popen(["explorer.exe", target], shell=False)
                 return True

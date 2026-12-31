@@ -160,6 +160,7 @@ export interface ConversationEntry {
   verificationMessage?: string;
   actionName?: string;
   linkUrl?: string;
+  fallbackLinkUrl?: string;
 }
 
 export interface ToastItem {

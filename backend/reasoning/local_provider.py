@@ -877,23 +877,36 @@ class LocalReasoningProvider(AIReasoningProvider):
                     has_launch_verb = True
 
         if has_launch_verb:
-            # Specific web services first
-            for site_name, site_url in KNOWN_SITES.items():
-                if re.search(r"\b" + re.escape(site_name) + r"\b", text):
-                    browser_app = "edge" if "edge" in text else "chrome"
-                    return CommandPlan(
-                        user_intent=f"Open {site_name.title()} in {browser_app.capitalize()}",
-                        proposals=[
-                            ActionProposal(
-                                action="launch_app",
-                                target=TargetSpec(description=f"{site_name.title()} web application", application=browser_app),
-                                parameters={"app_name": browser_app, "url": site_url, "new_tab": wants_new_tab},
-                                expected_result=f"{site_name.title()} opened in {browser_app}",
-                                confidence=0.96,
-                                risk="low",
-                            )
-                        ],
-                    )
+            # If user explicitly asks for a LOCAL/DESKTOP/INSTALLED app (e.g. "Open WhatsApp from local apps"),
+            # NEVER hijack it to a web URL like web.whatsapp.com — launch the real installed Windows/Store app!
+            wants_local_app = bool(
+                re.search(
+                    r"\b(?:from local apps?|local app|local apps|desktop app|desktop application|installed app|in my laptop|on my laptop|in laptop|on my pc|on this pc|from pc|from laptop|from windows)\b",
+                    text,
+                )
+            )
+            wants_web_explicit = bool(
+                re.search(r"\b(?:in browser|on browser|in chrome|in edge|on chrome|website|web app|web version)\b", text)
+            )
+
+            # Specific web services first (skip when user asked for the local/desktop app!)
+            if not (wants_local_app and not wants_web_explicit):
+                for site_name, site_url in KNOWN_SITES.items():
+                    if re.search(r"\b" + re.escape(site_name) + r"\b", text):
+                        browser_app = "edge" if "edge" in text else "chrome"
+                        return CommandPlan(
+                            user_intent=f"Open {site_name.title()} in {browser_app.capitalize()}",
+                            proposals=[
+                                ActionProposal(
+                                    action="launch_app",
+                                    target=TargetSpec(description=f"{site_name.title()} web application", application=browser_app),
+                                    parameters={"app_name": browser_app, "url": site_url, "new_tab": wants_new_tab},
+                                    expected_result=f"{site_name.title()} opened in {browser_app}",
+                                    confidence=0.96,
+                                    risk="low",
+                                )
+                            ],
+                        )
 
             # Known desktop utilities & aliases
             for synonyms, app_name, display_name in APP_DEFINITIONS:

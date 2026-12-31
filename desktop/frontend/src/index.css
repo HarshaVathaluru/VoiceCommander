@@ -762,6 +762,11 @@ body {
   background: rgba(34, 211, 238, 0.26);
   transform: translateY(-1px);
 }
+.conv-link-secondary {
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--border-subtle);
+}
 
 .conv-badges {
   display: flex;

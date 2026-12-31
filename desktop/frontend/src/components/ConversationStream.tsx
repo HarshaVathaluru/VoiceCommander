@@ -49,28 +49,42 @@ export const ConversationStream: React.FC<Props> = ({ entries, interimTranscript
               </div>
               <div className="conv-text">{entry.text}</div>
 
-              {entry.linkUrl && (() => {
-                const isWebHttp = /^https?:\/\//i.test(entry.linkUrl);
-                const label = entry.linkUrl.startsWith('intent:') || !isWebHttp
-                  ? entry.linkUrl.startsWith('tel:')
-                    ? 'Dial Now ↗'
-                    : entry.linkUrl.startsWith('sms:')
-                    ? 'Open Messages ↗'
-                    : entry.linkUrl.startsWith('mailto:')
-                    ? 'Open Email ↗'
-                    : 'Open App ↗'
-                  : 'Open Link ↗';
-                return (
-                  <a
-                    href={entry.linkUrl}
-                    target={isWebHttp ? '_blank' : undefined}
-                    rel={isWebHttp ? 'noopener noreferrer' : undefined}
-                    className="conv-link-btn"
-                  >
-                    {label}
-                  </a>
-                );
-              })()}
+              {(entry.linkUrl || entry.fallbackLinkUrl) && (
+                <div className="conv-badges">
+                  {entry.linkUrl && (() => {
+                    const isWebHttp = /^https?:\/\//i.test(entry.linkUrl);
+                    const label = entry.linkUrl.startsWith('intent:') || !isWebHttp
+                      ? entry.linkUrl.startsWith('tel:')
+                        ? 'Dial Now ↗'
+                        : entry.linkUrl.startsWith('sms:')
+                        ? 'Open Messages ↗'
+                        : entry.linkUrl.startsWith('mailto:')
+                        ? 'Open Email ↗'
+                        : 'Open App ↗'
+                      : 'Open Link ↗';
+                    return (
+                      <a
+                        href={entry.linkUrl}
+                        target={isWebHttp ? '_blank' : undefined}
+                        rel={isWebHttp ? 'noopener noreferrer' : undefined}
+                        className="conv-link-btn"
+                      >
+                        {label}
+                      </a>
+                    );
+                  })()}
+                  {entry.fallbackLinkUrl && (
+                    <a
+                      href={entry.fallbackLinkUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="conv-link-btn conv-link-secondary"
+                    >
+                      Open Web ↗
+                    </a>
+                  )}
+                </div>
+              )}
 
               {(entry.intent || entry.verificationStatus) && (
                 <div className="conv-badges">

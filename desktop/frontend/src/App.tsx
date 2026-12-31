@@ -224,6 +224,7 @@ export const App: React.FC = () => {
         verificationStatus: primaryAct.verification?.status,
         verificationMessage: primaryAct.verification?.message,
         linkUrl: primaryAct.url,
+        fallbackLinkUrl: primaryAct.fallback_url,
       });
     }
   }, [addEntry, pushToast]);

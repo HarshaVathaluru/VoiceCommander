@@ -50,6 +50,7 @@ function makeWebResult(
   url?: string,
   status: string = 'COMPLETED',
   triggerCamera: boolean = false,
+  fallbackWebUrl?: string,
 ): WebFallbackOutcome {
   return {
     openUrl: url,
@@ -64,9 +65,10 @@ function makeWebResult(
           message,
           verification: {
             status: status === 'COMPLETED' ? 'SUCCESS' : 'INCONCLUSIVE',
-            message: url ? 'Tap button below to open directly' : 'Web Mode',
+            message: url ? 'Tap Open App if prompted or blocked' : 'Web Mode',
           },
           url,
+          fallback_url: fallbackWebUrl,
         } as any,
       ],
     },
@@ -147,11 +149,18 @@ export async function runWebCommanderFallback(rawCommand: string): Promise<WebFa
       if (resp.ok) {
         const data = await resp.json();
         let finalUrl: string | undefined = data.url;
+        let fallbackWebUrl: string | undefined;
         if (isAndroid && (data.android_package || data.app_uri)) {
           // Prefer launching the INSTALLED app directly without forcing Play Store redirect!
           const intentUrl = buildAndroidAppIntent(data.android_package, data.app_uri);
-          if (intentUrl) finalUrl = intentUrl;
+          if (intentUrl) {
+            if (data.url && /^https?:\/\//i.test(data.url) && !data.url.includes('play.google.com')) {
+              fallbackWebUrl = data.url;
+            }
+            finalUrl = intentUrl;
+          }
         } else if (platform === 'ios' && data.app_uri) {
+          if (data.url && /^https?:\/\//i.test(data.url)) fallbackWebUrl = data.url;
           finalUrl = data.app_uri;
         }
         return makeWebResult(
@@ -160,6 +169,7 @@ export async function runWebCommanderFallback(rawCommand: string): Promise<WebFa
           finalUrl,
           data.status || 'COMPLETED',
           Boolean(data.trigger_camera && isMobile),
+          fallbackWebUrl,
         );
       }
       if (resp.status === 503) {
