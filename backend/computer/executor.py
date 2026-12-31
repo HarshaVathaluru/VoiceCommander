@@ -174,6 +174,65 @@ class ActionExecutor:
                 reply_text = str(params.get("text", "") or proposal.get("expected_result", ""))
                 return True, reply_text, {"reply": reply_text}
 
+            elif action == "uia_click":
+                from .uia_operator import uia_operator
+                return uia_operator.click_element(
+                    element_name=str(params.get("element_name", "")),
+                    window_title=params.get("window_title") or target.get("application"),
+                )
+
+            elif action == "uia_type":
+                from .uia_operator import uia_operator
+                return uia_operator.type_into_element(
+                    element_name=str(params.get("element_name", "input")),
+                    text=str(params.get("text", "")),
+                    window_title=params.get("window_title") or target.get("application"),
+                    press_enter=bool(params.get("press_enter", False)),
+                )
+
+            elif action == "file_open":
+                from .file_operator import file_operator
+                return file_operator.open_path(str(params.get("query", "")))
+
+            elif action == "file_find":
+                from .file_operator import file_operator
+                return file_operator.find_files(
+                    query=str(params.get("query", "")),
+                    folder=params.get("folder"),
+                )
+
+            elif action == "file_create":
+                from .file_operator import file_operator
+                return file_operator.create_path(
+                    raw_path=str(params.get("path", "")),
+                    content=str(params.get("content", "")),
+                    is_folder=bool(params.get("is_folder", False)),
+                )
+
+            elif action == "file_read":
+                from .file_operator import file_operator
+                return file_operator.read_file_preview(str(params.get("path", "")))
+
+            elif action == "file_delete":
+                from .file_operator import file_operator
+                return file_operator.delete_path(str(params.get("path", "")))
+
+            elif action == "system_info":
+                from .system_operator import system_operator
+                return system_operator.get_system_info(str(params.get("metric", "all")))
+
+            elif action == "clipboard_read":
+                from .system_operator import system_operator
+                return system_operator.read_clipboard()
+
+            elif action == "lock_screen":
+                from .system_operator import system_operator
+                return system_operator.lock_screen()
+
+            elif action == "set_brightness":
+                from .system_operator import system_operator
+                return system_operator.set_brightness(int(round(float(params.get("level", 50)))))
+
             else:
                 return False, f"Unhandled action type '{action}'", {}
 

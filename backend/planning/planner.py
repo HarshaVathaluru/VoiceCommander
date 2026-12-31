@@ -121,11 +121,12 @@ class TaskOrchestrator:
         }
         session_store.set_last_observation_metadata(observation_context)
 
-        # 2. Plan: Dynamic AI-first understanding via Gemini (with real installed apps + OCR text)
+        # 2. Plan: Dynamic AI-first understanding via Gemini (with real installed apps + UIA controls + OCR text)
         emergency_controller.set_state(AgentState.PLANNING)
         _emit_stage("PLANNING", f"Understanding: {user_utterance}")
         recent_turns = session_store.get_recent_context()
-        if any(k in user_utterance.lower() for k in ("click", "tap", "press", "select", "skip", "play this", "play that", "first", "second", "third", "song", "video", "button", "link", "cart", "visible", "visual", "screen")):
+        u_low_cmd = user_utterance.lower()
+        if any(k in u_low_cmd for k in ("click", "tap", "press", "select", "skip", "play this", "play that", "first", "second", "third", "song", "video", "button", "link", "cart", "visible", "visual", "screen", "type", "search", "write", "enter", "field")):
             try:
                 from ..perception.ocr_engine import ocr_engine
                 ocr_lines = ocr_engine.extract_text_and_boxes(screen_obs["image"])
@@ -133,6 +134,12 @@ class TaskOrchestrator:
                 observation_context["ocr_texts"] = [f"Window: {obs_title}"] + visible_texts[:35]
             except Exception:
                 pass
+            if "ai voice commander" not in obs_title.lower():
+                try:
+                    from ..computer.uia_operator import list_interactive_elements
+                    observation_context["uia_elements"] = list_interactive_elements(obs_title, limit=30)
+                except Exception:
+                    pass
         plan: CommandPlan = await gemini_provider.plan_command(
             user_utterance=user_utterance,
             screen_observation=observation_context,
@@ -147,8 +154,17 @@ class TaskOrchestrator:
             if emergency_controller.check_should_abort():
                 break
 
-            # Refresh screen state between multi-step actions so OCR/click targets the new page
-            if step_idx > 0 and proposal.action in ("click", "double_click", "right_click", "hover", "type_text"):
+            # Refresh screen state between multi-step actions; after launch_app wait for real window readiness!
+            if step_idx > 0 and proposal.action in ("click", "double_click", "right_click", "hover", "type_text", "uia_click", "uia_type", "press_key", "hotkey"):
+                prev_act = plan.proposals[step_idx - 1]
+                if prev_act.action == "launch_app" and not prev_act.parameters.get("url"):
+                    app_hint = str(prev_act.parameters.get("app_name", "")).lower().strip()
+                    deadline = time.monotonic() + 4.5
+                    while time.monotonic() < deadline and not emergency_controller.check_should_abort():
+                        cur_win = uia_inspector.get_active_window_info().get("title", "").lower()
+                        if app_hint and any(tok in cur_win for tok in app_hint.split() if len(tok) >= 3):
+                            break
+                        time.sleep(0.25)
                 screen_obs = screen_capture_mgr.capture_screen_in_memory()
                 active_win = uia_inspector.get_active_window_info()
                 regions = None

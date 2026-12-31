@@ -39,6 +39,17 @@ ALLOWLISTED_ACTIONS = {
     "minimize_window",
     "maximize_window",
     "close_window",
+    "uia_click",
+    "uia_type",
+    "file_open",
+    "file_find",
+    "file_create",
+    "file_read",
+    "file_delete",
+    "system_info",
+    "clipboard_read",
+    "lock_screen",
+    "set_brightness",
     "wait",
     "ask_user",
     "respond",
@@ -110,11 +121,24 @@ class RiskClassifier:
                 False,
             )
 
-        if action in ("click", "double_click", "right_click", "hover", "activate_window", "minimize_window", "maximize_window", "scroll", "wait", "ask_user", "respond"):
+        if action in ("file_delete", "lock_screen"):
+            return (
+                RiskLevel.HIGH,
+                f"Action '{action}' requires explicit operator confirmation.",
+                True,
+            )
+
+        if action in (
+            "click", "double_click", "right_click", "hover",
+            "activate_window", "minimize_window", "maximize_window",
+            "scroll", "wait", "ask_user", "respond",
+            "uia_click", "file_open", "file_find", "file_read",
+            "system_info", "clipboard_read", "set_brightness",
+        ):
             return (RiskLevel.LOW, "Routine non-destructive interaction", False)
 
-        if action in ("type_text", "press_key", "hotkey", "drag_and_drop", "close_window"):
-            return (RiskLevel.MEDIUM, "Standard input event into active window", False)
+        if action in ("type_text", "uia_type", "file_create", "press_key", "hotkey", "drag_and_drop", "close_window"):
+            return (RiskLevel.MEDIUM, "Standard input or local creation event", False)
 
         return (RiskLevel.MEDIUM, "Default interaction level", False)
 

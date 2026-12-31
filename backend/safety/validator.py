@@ -90,6 +90,30 @@ class ActionValidator:
             if any(c in clean_name for c in [";", "&", "|", ">", "<", "`", "$"]):
                 return False, "Disallowed characters in application name."
 
+        if action == "uia_click":
+            if not isinstance(params.get("element_name"), str) or not params["element_name"].strip():
+                return False, "Action 'uia_click' requires non-empty string 'element_name'"
+
+        if action == "uia_type":
+            if not isinstance(params.get("text"), str):
+                return False, "Action 'uia_type' requires string parameter 'text'"
+
+        if action in ("file_open", "file_find"):
+            if not isinstance(params.get("query"), str) or not params["query"].strip():
+                return False, f"Action '{action}' requires non-empty string 'query'"
+
+        if action in ("file_create", "file_read", "file_delete"):
+            if not isinstance(params.get("path"), str) or not params["path"].strip():
+                return False, f"Action '{action}' requires non-empty string 'path'"
+
+        if action == "set_brightness":
+            try:
+                lvl = float(params.get("level"))
+                if not (0 <= lvl <= 100):
+                    return False, "Brightness 'level' must be between 0 and 100."
+            except Exception:
+                return False, "Action 'set_brightness' requires numeric 'level' (0-100)."
+
         return True, "Valid proposal"
 
 

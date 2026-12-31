@@ -49,12 +49,16 @@ class ActionVerifier:
         Observes the resulting desktop state and checks whether the expected outcome occurred.
         Returns verification report with status, message, and visual evidence.
         """
-        # 0. Instant conversational response verification
-        if action == "respond":
-            reply = execution_details.get("reply", expected_result)
+        # 0. Instant conversational / direct API operations verification
+        if action in (
+            "respond", "system_info", "clipboard_read",
+            "file_find", "file_read", "file_create", "file_open", "file_delete",
+            "set_brightness", "lock_screen", "uia_click", "uia_type",
+        ):
+            msg = execution_details.get("reply") or expected_result or f"Completed {action}"
             return {
                 "status": VerificationStatus.SUCCESS.value,
-                "message": reply,
+                "message": msg,
                 "active_window": "",
                 "screen_timestamp": time.time(),
                 "recovery_recommended": None,
