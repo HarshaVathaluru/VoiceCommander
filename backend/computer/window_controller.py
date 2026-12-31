@@ -18,37 +18,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-SAFE_APP_PATHS = {
-    "notepad": "notepad.exe",
-    "notepad.exe": "notepad.exe",
-    "calc": "calc.exe",
-    "calculator": "calc.exe",
-    "mspaint": "mspaint.exe",
-    "paint": "mspaint.exe",
-    "explorer": "explorer.exe",
-    "cmd": "cmd.exe",
-    "command prompt": "cmd.exe",
-    "powershell": "powershell.exe",
-    "terminal": "wt.exe",
-    "chrome": "chrome.exe",
-    "google chrome": "chrome.exe",
-    "edge": "msedge.exe",
-    "msedge": "msedge.exe",
-    "browser": "chrome.exe",
-    "excel": "excel.exe",
-    "word": "winword.exe",
-    "winword": "winword.exe",
-    "powerpoint": "powerpnt.exe",
-    "ppt": "powerpnt.exe",
-    "calendar": "outlookcal:",
-    "calender": "outlookcal:",
-    "settings": "ms-settings:",
-    "camera": "microsoft.windows.camera:",
-    "clock": "ms-clock:",
-    "store": "ms-windows-store:",
-    "spotify": "spotify.exe",
-    "vlc": "vlc.exe",
-}
+# Dynamically populated at runtime from Windows PATH, Registry App Paths,
+# Start Menu / Desktop / LocalAppData shortcuts, and Get-StartApps (zero hardcoded app list).
+SAFE_APP_PATHS: Dict[str, str] = {}
 
 _APP_NOISE_WORDS = {
     "open", "launch", "start", "run", "the", "a", "an", "my", "this", "that",
@@ -196,7 +168,7 @@ def _collect_start_apps() -> List[Tuple[str, str]]:
     """
     global _START_APPS_CACHE
     now = time.time()
-    if _START_APPS_CACHE[1] and (now - _START_APPS_CACHE[0]) < 120.0:
+    if _START_APPS_CACHE[1] and (now - _START_APPS_CACHE[0]) < 600.0:
         return _START_APPS_CACHE[1]
 
     entries: List[Tuple[str, str]] = []
@@ -214,7 +186,7 @@ def _collect_start_apps() -> List[Tuple[str, str]]:
             ],
             capture_output=True,
             text=True,
-            timeout=18,
+            timeout=35,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if proc.returncode == 0 and proc.stdout.strip():
@@ -234,6 +206,22 @@ def _collect_start_apps() -> List[Tuple[str, str]]:
     return entries
 
 
+def list_installed_app_names(limit: int = 120) -> List[str]:
+    """Returns deduplicated display names of apps installed on this Windows PC (from StartApps cache + shortcuts)."""
+    names: List[str] = []
+    seen = set()
+    for stem, _ in _collect_start_apps() + _collect_installed_shortcuts():
+        clean = stem.strip()
+        low = clean.lower()
+        if not clean or low in seen:
+            continue
+        seen.add(low)
+        names.append(clean)
+        if len(names) >= limit:
+            break
+    return names
+
+
 def find_and_resolve_app(app_name: str) -> Optional[str]:
     """
     Dynamically finds any executable or shortcut on the user's Windows PC.
@@ -246,15 +234,7 @@ def find_and_resolve_app(app_name: str) -> Optional[str]:
     if not compact_query:
         return None
 
-    # 1. Exact alias or PATH/Registry lookup
-    alias_bin = SAFE_APP_PATHS.get(core_query) or SAFE_APP_PATHS.get(raw_clean)
-    if alias_bin:
-        if alias_bin.endswith(":"):
-            return alias_bin
-        resolved = _resolve_binary(alias_bin)
-        if os.path.exists(resolved) or shutil.which(resolved):
-            return resolved
-
+    # 1. Dynamic PATH / Registry lookup (zero hardcoded aliases)
     for candidate in (core_query, compact_query, f"{compact_query}.exe"):
         found = shutil.which(candidate)
         if found:

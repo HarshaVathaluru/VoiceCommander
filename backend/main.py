@@ -56,6 +56,14 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
 
+    # --- Pre-warm installed Windows StartApps cache in background (zero blocking on first command) ---
+    try:
+        from .computer.window_controller import list_installed_app_names
+        import threading
+        threading.Thread(target=list_installed_app_names, args=(150,), daemon=True, name="StartAppsPrewarm").start()
+    except Exception:
+        pass
+
     yield  # ← application runs here
 
     # --- Shutdown ---

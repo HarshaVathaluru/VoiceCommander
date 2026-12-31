@@ -111,22 +111,21 @@ class TaskOrchestrator:
                 except Exception:
                     pass
 
+        from ..computer.window_controller import list_installed_app_names
         observation_context = {
             "timestamp": screen_obs["timestamp"],
             "active_window_title": obs_title,
             "candidate_regions_count": 0,
             "ocr_texts": [f"Window: {obs_title}"],
+            "installed_apps": list_installed_app_names(120),
         }
         session_store.set_last_observation_metadata(observation_context)
 
-        # 2. Plan: Translate natural language into structured plan
-        # Pass real screen OCR lines to Gemini ONLY when local fast-path isn't confident
+        # 2. Plan: Dynamic AI-first understanding via Gemini (with real installed apps + OCR text)
         emergency_controller.set_state(AgentState.PLANNING)
         _emit_stage("PLANNING", f"Understanding: {user_utterance}")
         recent_turns = session_store.get_recent_context()
-        from ..reasoning.local_provider import local_provider as _lp
-        fast_check = _lp.resolve_intent(user_utterance, observation_context, recent_turns)
-        if not (fast_check.proposals and fast_check.proposals[0].confidence >= 0.85):
+        if any(k in user_utterance.lower() for k in ("click", "tap", "press", "select", "skip", "play this", "play that", "first", "second", "third", "song", "video", "button", "link", "cart", "visible", "visual", "screen")):
             try:
                 from ..perception.ocr_engine import ocr_engine
                 ocr_lines = ocr_engine.extract_text_and_boxes(screen_obs["image"])
