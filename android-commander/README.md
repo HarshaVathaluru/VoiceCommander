@@ -16,9 +16,18 @@ A standalone Kotlin Android app (`com.voicecommander.android`) that discovers an
 | `FloatingOrbService.kt` | Foreground microphone service displaying a draggable floating orb over any app. Tap the orb to speak via Android `SpeechRecognizer`. |
 | `MainActivity.kt` | Permissions dashboard, local Gemini API key storage (`SharedPreferences`), floating orb toggle, and typed test command runner. |
 
-## Build & Install (Android Studio)
+## Build & Install
 
-> Note: This PC does not have Java or the Android SDK installed, so Gradle compilation was not executed locally in the repo environment. Open this folder in Android Studio (or add a GitHub Actions workflow) to build the `.apk`.
+### Option A: Cloud Build via GitHub Actions (No Android Studio Needed)
+
+This repo includes [build-android-apk.yml](../.github/workflows/build-android-apk.yml), which automatically builds the Debug APK on GitHub whenever `android-commander/` changes (or when triggered manually).
+
+1. Open your GitHub repo → **Actions** tab → **Build Android APK**.
+2. Click the latest green workflow run.
+3. Under **Artifacts**, download **`voice-commander-android-debug-apk`**.
+4. Unzip it on your Android phone and install `app-debug.apk` (allow "Install unknown apps" for your file manager/browser).
+
+### Option B: Local Build via Android Studio
 
 1. Install **Android Studio** (JDK 17 bundled) on your PC.
 2. Open **`android-commander/`** in Android Studio and let Gradle sync (`compileSdk 35`, `minSdk 26`, `targetSdk 35`, Kotlin `2.0.21`).
