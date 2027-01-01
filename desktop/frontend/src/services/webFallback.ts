@@ -105,6 +105,36 @@ export async function runWebCommanderFallback(rawCommand: string): Promise<WebFa
     return makeWebResult('Tell date', `Today is ${new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}.`);
   }
 
+  // Real live device battery via Web Battery Status API (NEVER let AI guess a fake percentage!)
+  if (/\b(?:battery|charge|charging)\b/.test(text)) {
+    try {
+      const nav = navigator as any;
+      if (typeof nav.getBattery === 'function') {
+        const bat = await nav.getBattery();
+        const pct = Math.round((bat.level ?? 0) * 100);
+        const state = bat.charging ? 'charging' : 'not charging';
+        return makeWebResult('Battery status', `Your battery is at ${pct}% (${state}).`);
+      }
+    } catch {}
+    return makeWebResult(
+      'Battery status',
+      'Your browser does not expose live battery status to websites. Check the status bar at the top of your screen.',
+      undefined,
+      'FAILED',
+    );
+  }
+
+  // Real live network / device memory / CPU info from browser APIs (never hallucinated!)
+  if (/\b(?:ram|memory|cpu|cores|network|internet|connection|wifi|signal)\b/.test(text) && /\b(?:what|how|check|status|my|show|info|usage|speed)\b/.test(text)) {
+    const nav = navigator as any;
+    const parts: string[] = [];
+    parts.push(navigator.onLine ? 'Online' : 'Offline');
+    if (nav.connection?.effectiveType) parts.push(`Connection: ${String(nav.connection.effectiveType).toUpperCase()}`);
+    if (typeof nav.deviceMemory === 'number') parts.push(`Approx. RAM: ${nav.deviceMemory} GB`);
+    if (typeof nav.hardwareConcurrency === 'number') parts.push(`CPU cores: ${nav.hardwareConcurrency}`);
+    return makeWebResult('Device status', `${parts.join(' · ')}. (Browsers don't expose live free RAM or disk usage.)`);
+  }
+
   // Standard OS hardware & URI schemes
   if (isMobile && (/^(?:open|launch|start)\s+(?:the\s+|my\s+)?camera$/.test(text) || text === 'camera')) {
     return makeWebResult('Open Camera', 'Opening your phone camera…', undefined, 'COMPLETED', true);

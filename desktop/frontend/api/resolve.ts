@@ -18,7 +18,8 @@ Rules:
 - If platform is "android" and user asks to open an installed app or game, return its real Google Play package name in "android_package" AND its real custom URL scheme in "app_uri" (if it has one). Do NOT put play.google.com in "url" unless there is no official website.
 - If platform is "android" or "ios" and user asks to open the camera, set "trigger_camera": true.
 - For calls, SMS, emails, or map navigation, use tel:, sms:, mailto:, or https://www.google.com/maps/search/?api=1&query=...
-- For general knowledge questions, time, math, or conversation, answer concisely in "message" with no "url".
+- For general knowledge questions, math, or conversation, answer concisely in "message" with no "url".
+- CRITICAL HONESTY RULE: You CANNOT read live device state, sensors, or real-time feeds. NEVER guess, invent, or hallucinate battery percentage, charging status, RAM/CPU/disk usage, storage free, notifications, messages, current time/date, live weather, or live prices. If asked for any of those, return "status": "FAILED" and honestly say you cannot read that live value.
 - Never invent unsafe schemes (no javascript:, data:, file:).
 `;
 

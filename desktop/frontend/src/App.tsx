@@ -1264,7 +1264,7 @@ export const App: React.FC = () => {
 
             <div className="drawer-content">
               {activeDrawer === 'vision' ? (
-                <ScreenPreview active={activeDrawer === 'vision'} />
+                <ScreenPreview active={activeDrawer === 'vision'} isConnected={isConnected} />
               ) : (
                 <div className="settings-stack">
                   <div className="drawer-section">
