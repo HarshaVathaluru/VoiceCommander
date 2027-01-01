@@ -1,6 +1,7 @@
 package com.voicecommander.android
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -91,6 +92,7 @@ Rules:
         activePackage: String,
         screenNodes: List<ScreenNode>,
         deviceSummary: String,
+        friendlyVoiceReply: Boolean = false,
     ): PlanResult = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
@@ -117,7 +119,14 @@ Rules:
             )
         }
 
+        val toneHint = if (friendlyVoiceReply) {
+            "Friendly Voice Talkback is ON: Write \"message\" (and any \"respond\" text) in a warm, friendly, natural conversational 1-2 sentence style like a kind companion talking aloud, while staying honest and concise."
+        } else {
+            "Action-only mode: Keep \"message\" crisp and concise."
+        }
+
         val userPrompt = buildString {
+            appendLine(toneHint)
             appendLine("User command: $command")
             appendLine("Active package: ${activePackage.ifBlank { "unknown" }}")
             appendLine("Device status (real): $deviceSummary")
@@ -140,7 +149,7 @@ Rules:
             put(
                 "generationConfig",
                 JSONObject().apply {
-                    put("temperature", 0.15)
+                    put("temperature", if (friendlyVoiceReply) 0.45 else 0.15)
                     put("maxOutputTokens", 768)
                     put("response_mime_type", "application/json")
                 },
@@ -180,7 +189,7 @@ Rules:
                             else -> "Gemini HTTP $code"
                         }
                         if (code == 429 || code in 500..599) {
-                            kotlinx.coroutines.delay(900L)
+                            delay(900L)
                             continue
                         }
                         break
@@ -193,7 +202,7 @@ Rules:
                 } catch (e: Exception) {
                     lastError = e.localizedMessage ?: "Network error contacting Gemini."
                     if (attempt == 0) {
-                        kotlinx.coroutines.delay(700L)
+                        delay(700L)
                     }
                 }
             }

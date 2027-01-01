@@ -16,9 +16,12 @@ import android.provider.Settings
 import android.text.TextUtils
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -44,6 +47,9 @@ class MainActivity : AppCompatActivity() {
         const val KEY_GEMINI_API = "gemini_api_key"
         const val KEY_WAKE_NAME = "wake_word_name"
         const val KEY_WAKE_ENABLED = "wake_word_enabled"
+        const val KEY_TTS_ENABLED = "tts_reply_enabled"
+        const val KEY_TTS_VOICE_NAME = "tts_voice_name"
+        const val KEY_TTS_TONE = "tts_tone_key"
     }
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -74,6 +80,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnSaveWake: Button
     private lateinit var txtWakeHint: TextView
 
+    private lateinit var switchVoiceReply: Switch
+    private lateinit var spinnerVoice: Spinner
+    private lateinit var spinnerVoiceTone: Spinner
+    private lateinit var btnPreviewVoice: Button
+    private lateinit var btnMoreVoices: Button
+    private lateinit var txtVoiceReplyHint: TextView
+
     private lateinit var btnToggleOrb: Button
     private lateinit var editCommand: EditText
     private lateinit var btnRunCommand: Button
@@ -83,7 +96,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var deviceStatus: DeviceStatusProvider
     private lateinit var planner: GeminiPlanner
     private lateinit var executor: ActionExecutor
+    private lateinit var voiceReply: VoiceReplyManager
 
+    private var voiceOptions: List<VoiceOption> = listOf(VoiceOption(VoiceReplyManager.VOICE_DEFAULT_ID, "System Default Voice"))
     private var heroAnimator: ObjectAnimator? = null
     private var isUpdatingUi = false
 
@@ -126,6 +141,13 @@ class MainActivity : AppCompatActivity() {
         btnSaveWake = findViewById(R.id.btnSaveWake)
         txtWakeHint = findViewById(R.id.txtWakeHint)
 
+        switchVoiceReply = findViewById(R.id.switchVoiceReply)
+        spinnerVoice = findViewById(R.id.spinnerVoice)
+        spinnerVoiceTone = findViewById(R.id.spinnerVoiceTone)
+        btnPreviewVoice = findViewById(R.id.btnPreviewVoice)
+        btnMoreVoices = findViewById(R.id.btnMoreVoices)
+        txtVoiceReplyHint = findViewById(R.id.txtVoiceReplyHint)
+
         btnToggleOrb = findViewById(R.id.btnToggleOrb)
         editCommand = findViewById(R.id.editCommand)
         btnRunCommand = findViewById(R.id.btnRunCommand)
@@ -139,6 +161,11 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         editApiKey.setText(prefs.getString(KEY_GEMINI_API, ""))
         editWakeName.setText(prefs.getString(KEY_WAKE_NAME, ""))
+
+        voiceReply = VoiceReplyManager(this) {
+            populateVoiceSpinner(prefs)
+        }
+        setupVoiceReplyControls(prefs)
 
         startHeroPulse()
 
@@ -281,8 +308,98 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         heroAnimator?.cancel()
+        if (::voiceReply.isInitialized) {
+            voiceReply.shutdown()
+        }
         uiScope.cancel()
         super.onDestroy()
+    }
+
+    private fun setupVoiceReplyControls(prefs: android.content.SharedPreferences) {
+        val toneLabels = VoiceReplyManager.TONE_PRESETS.map { it.label }
+        val toneAdapter = ArrayAdapter(this, R.layout.item_voice_spinner, toneLabels).apply {
+            setDropDownViewResource(R.layout.item_voice_dropdown)
+        }
+        spinnerVoiceTone.adapter = toneAdapter
+
+        val savedTone = prefs.getString(KEY_TTS_TONE, "warm_female").orEmpty()
+        val toneIndex = VoiceReplyManager.TONE_PRESETS.indexOfFirst { it.key == savedTone }.coerceAtLeast(0)
+        isUpdatingUi = true
+        spinnerVoiceTone.setSelection(toneIndex, false)
+        switchVoiceReply.isChecked = prefs.getBoolean(KEY_TTS_ENABLED, false)
+        isUpdatingUi = false
+
+        populateVoiceSpinner(prefs)
+
+        switchVoiceReply.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingUi) return@setOnCheckedChangeListener
+            prefs.edit().putBoolean(KEY_TTS_ENABLED, isChecked).apply()
+            notifyOrbReload()
+            txtVoiceReplyHint.text = if (isChecked) {
+                "Friendly Voice Reply is ON. Mic pauses automatically while speaking so it won't hear itself."
+            } else {
+                "Action-only silent mode. Turn ON anytime for friendly spoken replies."
+            }
+        }
+
+        spinnerVoice.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (isUpdatingUi) return
+                val selected = voiceOptions.getOrNull(position) ?: return
+                prefs.edit().putString(KEY_TTS_VOICE_NAME, selected.id).apply()
+                notifyOrbReload()
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        spinnerVoiceTone.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (isUpdatingUi) return
+                val preset = VoiceReplyManager.TONE_PRESETS.getOrNull(position) ?: return
+                prefs.edit().putString(KEY_TTS_TONE, preset.key).apply()
+                notifyOrbReload()
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        btnPreviewVoice.setOnClickListener {
+            if (!voiceReply.isReady()) {
+                Toast.makeText(this, "Voice engine is still starting — try again in a second.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val voiceId = prefs.getString(KEY_TTS_VOICE_NAME, "").orEmpty()
+            val toneKey = prefs.getString(KEY_TTS_TONE, "warm_female").orEmpty()
+            val wakeName = prefs.getString(KEY_WAKE_NAME, "").orEmpty().trim()
+            val sample = if (wakeName.isNotEmpty()) {
+                "Hey! I'm $wakeName. I'm all set and happy to help you with anything on your phone!"
+            } else {
+                "Hey there! I'm Voice Commander, ready whenever you need me!"
+            }
+            voiceReply.speak(sample, voiceId, toneKey)
+        }
+
+        btnMoreVoices.setOnClickListener {
+            try {
+                startActivity(Intent("com.android.settings.TTS_SETTINGS"))
+            } catch (_: Exception) {
+                Toast.makeText(this, "Open Settings → Accessibility → Text-to-speech output.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun populateVoiceSpinner(prefs: android.content.SharedPreferences) {
+        voiceOptions = voiceReply.getAvailableVoices()
+        val adapter = ArrayAdapter(this, R.layout.item_voice_spinner, voiceOptions.map { it.label }).apply {
+            setDropDownViewResource(R.layout.item_voice_dropdown)
+        }
+        val savedVoice = prefs.getString(KEY_TTS_VOICE_NAME, "").orEmpty()
+        val idx = voiceOptions.indexOfFirst { it.id == savedVoice }.coerceAtLeast(0)
+        isUpdatingUi = true
+        spinnerVoice.adapter = adapter
+        spinnerVoice.setSelection(idx, false)
+        isUpdatingUi = false
     }
 
     private fun applyEdgeToEdgeInsets() {
@@ -340,6 +457,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 val a11y = CommanderAccessibilityService.instance
                 val apps = appLauncher.listInstalledApps()
+                val ttsOn = prefs.getBoolean(KEY_TTS_ENABLED, false)
                 val plan = planner.plan(
                     apiKey = apiKey,
                     command = command,
@@ -347,10 +465,18 @@ class MainActivity : AppCompatActivity() {
                     activePackage = a11y?.getActivePackage().orEmpty(),
                     screenNodes = a11y?.readScreenNodes().orEmpty(),
                     deviceSummary = deviceStatus.getSummary(),
+                    friendlyVoiceReply = ttsOn,
                 )
 
                 if (!plan.ok) {
                     txtLog.text = "Failed: ${plan.message}"
+                    if (ttsOn) {
+                        voiceReply.speak(
+                            plan.message,
+                            prefs.getString(KEY_TTS_VOICE_NAME, "").orEmpty(),
+                            prefs.getString(KEY_TTS_TONE, "warm_female").orEmpty(),
+                        )
+                    }
                     return@launch
                 }
 
@@ -360,6 +486,14 @@ class MainActivity : AppCompatActivity() {
 
                 val detail = result.logs.joinToString("\n").ifBlank { plan.message }
                 txtLog.text = "${if (result.ok) "Done" else "Stopped"}:\n$detail"
+                if (ttsOn) {
+                    val spoken = if (plan.message.isNotBlank() && result.ok) plan.message else result.summary
+                    voiceReply.speak(
+                        spoken,
+                        prefs.getString(KEY_TTS_VOICE_NAME, "").orEmpty(),
+                        prefs.getString(KEY_TTS_TONE, "warm_female").orEmpty(),
+                    )
+                }
             } catch (e: Exception) {
                 txtLog.text = "Error: ${e.localizedMessage ?: "unknown"}"
             } finally {
@@ -392,6 +526,7 @@ class MainActivity : AppCompatActivity() {
         val keyOk = prefs.getString(KEY_GEMINI_API, "").orEmpty().isNotBlank()
         val wakeName = prefs.getString(KEY_WAKE_NAME, "").orEmpty().trim()
         val wakeOn = prefs.getBoolean(KEY_WAKE_ENABLED, false) && wakeName.isNotEmpty()
+        val ttsOn = prefs.getBoolean(KEY_TTS_ENABLED, false)
         val appCount = appLauncher.listInstalledApps().size
         val orbRunning = FloatingOrbService.isRunning
 
@@ -406,6 +541,7 @@ class MainActivity : AppCompatActivity() {
 
         isUpdatingUi = true
         switchWakeWord.isChecked = wakeOn
+        switchVoiceReply.isChecked = ttsOn
         isUpdatingUi = false
 
         txtWakeHint.text = if (wakeOn) {

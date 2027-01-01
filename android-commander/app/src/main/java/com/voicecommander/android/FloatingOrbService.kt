@@ -122,11 +122,15 @@ class FloatingOrbService : Service() {
 
     private var wakeWordEnabled: Boolean = false
     private var wakeWord: String = ""
+    private var ttsEnabled: Boolean = false
+    private var ttsVoiceId: String = ""
+    private var ttsToneKey: String = "warm_female"
 
     private lateinit var appLauncher: AppLauncher
     private lateinit var deviceStatus: DeviceStatusProvider
     private lateinit var planner: GeminiPlanner
     private lateinit var executor: ActionExecutor
+    private lateinit var voiceReply: VoiceReplyManager
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -173,6 +177,7 @@ class FloatingOrbService : Service() {
         deviceStatus = DeviceStatusProvider(this)
         planner = GeminiPlanner()
         executor = ActionExecutor(this, appLauncher, deviceStatus)
+        voiceReply = VoiceReplyManager(this)
 
         loadWakeSettings()
         startForegroundSafely()
@@ -227,6 +232,9 @@ class FloatingOrbService : Service() {
         cancelPendingWakeRestart()
         unregisterScreenReceiver()
         releaseWakeLock()
+        if (::voiceReply.isInitialized) {
+            voiceReply.shutdown()
+        }
         serviceScope.cancel()
         mainHandler.post {
             stopRingPulse()
@@ -288,6 +296,10 @@ class FloatingOrbService : Service() {
         wakeWord = prefs.getString(MainActivity.KEY_WAKE_NAME, "").orEmpty().trim()
         wakeWordEnabled = prefs.getBoolean(MainActivity.KEY_WAKE_ENABLED, false) && wakeWord.isNotEmpty()
         isWakeActive = wakeWordEnabled
+        ttsEnabled = prefs.getBoolean(MainActivity.KEY_TTS_ENABLED, false)
+        ttsVoiceId = prefs.getString(MainActivity.KEY_TTS_VOICE_NAME, "").orEmpty()
+        ttsToneKey = prefs.getString(MainActivity.KEY_TTS_TONE, "warm_female").orEmpty()
+            .ifBlank { "warm_female" }
     }
 
     private fun buildNotification(): Notification {
@@ -451,6 +463,9 @@ class FloatingOrbService : Service() {
     }
 
     private fun onOrbTapped() {
+        if (::voiceReply.isInitialized) {
+            voiceReply.stop()
+        }
         if (isBusy) {
             showToast("Still running the previous command.")
             return
@@ -770,6 +785,7 @@ class FloatingOrbService : Service() {
         setOrbActing()
 
         serviceScope.launch {
+            var shouldWaitForSpeech = false
             try {
                 val a11y = CommanderAccessibilityService.instance
                 val plan = planner.plan(
@@ -779,27 +795,48 @@ class FloatingOrbService : Service() {
                     activePackage = a11y?.getActivePackage().orEmpty(),
                     screenNodes = a11y?.readScreenNodes().orEmpty(),
                     deviceSummary = deviceStatus.getSummary(),
+                    friendlyVoiceReply = ttsEnabled,
                 )
 
                 if (!plan.ok) {
                     lastStatusText = plan.message
                     showToast(plan.message)
+                    if (ttsEnabled) {
+                        shouldWaitForSpeech = true
+                        voiceReply.speak(plan.message, ttsVoiceId, ttsToneKey) {
+                            isBusy = false
+                            scheduleIdleOrWakeState(650L)
+                        }
+                    }
                     return@launch
                 }
 
                 val result = executor.execute(plan.steps) { _, prompt ->
                     confirmViaOverlayDialog(prompt)
                 }
-                val summary = result.summary.ifBlank { plan.message }
+                val summary = if (ttsEnabled && plan.message.isNotBlank() && result.ok) {
+                    plan.message
+                } else {
+                    result.summary.ifBlank { plan.message }
+                }
                 lastStatusText = summary
                 showToast(summary)
+                if (ttsEnabled && summary.isNotBlank()) {
+                    shouldWaitForSpeech = true
+                    voiceReply.speak(summary, ttsVoiceId, ttsToneKey) {
+                        isBusy = false
+                        scheduleIdleOrWakeState(650L)
+                    }
+                }
             } catch (e: Exception) {
                 val msg = "Error: ${e.localizedMessage ?: "unknown"}"
                 lastStatusText = msg
                 showToast(msg)
             } finally {
-                isBusy = false
-                scheduleIdleOrWakeState(900L)
+                if (!shouldWaitForSpeech) {
+                    isBusy = false
+                    scheduleIdleOrWakeState(900L)
+                }
             }
         }
     }
