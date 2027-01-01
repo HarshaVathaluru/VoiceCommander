@@ -38,7 +38,6 @@ data class PlanResult(
 class GeminiPlanner {
 
     companion object {
-        private val MODELS = listOf("gemini-3.1-flash-lite", "gemini-3-flash-preview")
         private val ALLOWED_ACTIONS = setOf(
             "launch_app",
             "click",
@@ -51,6 +50,15 @@ class GeminiPlanner {
             "respond",
             "ask_user",
         )
+
+        @Volatile
+        private var cachedModels: List<String> = emptyList()
+
+        @Volatile
+        private var cachedModelsKeyHash: Int = 0
+
+        @Volatile
+        private var cachedModelsTimeMs: Long = 0L
 
         private const val SYSTEM_PROMPT = """
 You are AI Voice Commander running natively on an Android phone with real PackageManager and AccessibilityService control.
@@ -77,6 +85,7 @@ Rules:
 - To open any installed app, emit "launch_app" with "target" matching the real label from installed_apps. NEVER fabricate an app that isn't installed unless you clearly respond it's missing.
 - To control the currently open app (tap buttons, search, type, scroll, skip, play), emit "click", "type_text", or "scroll" grounded in the provided screen_nodes.
 - To open an app AND then act inside it, emit "launch_app" first (the executor waits for the app to appear), then "click"/"type_text".
+- When sending a message or submitting a form, emit "type_text" followed by an explicit "click" step targeting the real visible submit/send button label or viewId from screen_nodes (never assume Enter alone works).
 - For global navigation use "global_action" with target one of: back, home, recents, notifications, quick_settings, lock.
 - For battery, RAM, or storage questions, emit "device_info" or quote ONLY the real values from device_status. NEVER invent numbers.
 - SECURITY RULE: NEVER ask for, accept, store, or try to enter a phone lock-screen PIN or password. If the user asks to unlock the phone by speaking a password, honestly respond that Android blocks apps from unlocking a secured lock screen for safety (suggest fingerprint, face unlock, or Android Extend Unlock).
@@ -156,8 +165,17 @@ Rules:
             )
         }
 
+        val models = discoverModels(cleanKey)
+        if (models.isEmpty()) {
+            return@withContext PlanResult(
+                ok = false,
+                message = "Could not discover any available Gemini models for this API key.",
+                error = "no_models",
+            )
+        }
+
         var lastError = "Failed to contact Gemini."
-        for (model in MODELS) {
+        for (model in models) {
             for (attempt in 0..1) {
                 try {
                     val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
@@ -209,6 +227,78 @@ Rules:
         }
 
         PlanResult(ok = false, message = lastError, error = lastError)
+    }
+
+    /**
+     * Dynamically queries Gemini's `/v1beta/models` endpoint to find live `generateContent`
+     * models enabled for this API key — zero hardcoded model names.
+     */
+    private fun discoverModels(apiKey: String): List<String> {
+        val now = System.currentTimeMillis()
+        val keyHash = apiKey.hashCode()
+        val snapshot = cachedModels
+        if (snapshot.isNotEmpty() && keyHash == cachedModelsKeyHash && now - cachedModelsTimeMs < 600_000L) {
+            return snapshot
+        }
+
+        return try {
+            val url = URL("https://generativelanguage.googleapis.com/v1beta/models")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 10000
+                setRequestProperty("x-goog-api-key", apiKey)
+            }
+            val code = conn.responseCode
+            val raw = (if (code in 200..299) conn.inputStream else conn.errorStream)?.let {
+                BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
+            }.orEmpty()
+            conn.disconnect()
+            if (code !in 200..299 || raw.isEmpty()) return emptyList()
+
+            val arr = JSONObject(raw).optJSONArray("models") ?: return emptyList()
+            val usable = ArrayList<String>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val methods = item.optJSONArray("supportedGenerationMethods") ?: continue
+                var supportsGenerate = false
+                for (m in 0 until methods.length()) {
+                    if (methods.optString(m) == "generateContent") {
+                        supportsGenerate = true
+                        break
+                    }
+                }
+                if (!supportsGenerate) continue
+                val name = item.optString("name").removePrefix("models/").trim()
+                if (name.isEmpty()) continue
+                // Skip non-text specialized endpoints reported under generateContent
+                if (name.contains("embedding", ignoreCase = true) ||
+                    name.contains("imagen", ignoreCase = true) ||
+                    name.contains("tts", ignoreCase = true) ||
+                    name.contains("audio", ignoreCase = true) ||
+                    name.contains("veo", ignoreCase = true)
+                ) {
+                    continue
+                }
+                usable.add(name)
+            }
+
+            // Prefer fast flash/lite general models first (sorted newest-looking first), limit to top 3
+            val ranked = usable.sortedWith(
+                compareByDescending<String> { it.contains("flash-lite", ignoreCase = true) }
+                    .thenByDescending { it.contains("flash", ignoreCase = true) }
+                    .thenByDescending { it },
+            ).take(3)
+
+            if (ranked.isNotEmpty()) {
+                cachedModels = ranked
+                cachedModelsKeyHash = keyHash
+                cachedModelsTimeMs = now
+            }
+            ranked
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     private fun parseGeminiResponse(rawBody: String): PlanResult? {

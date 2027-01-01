@@ -249,22 +249,16 @@ class CommanderAccessibilityService : AccessibilityService() {
         }
 
         if (pressEnter) {
-            var submitted = false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                submitted = editable.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            val submitted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                editable.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            } else {
+                false
             }
-            if (!submitted) {
-                // Fallback: look for a visible Send / Search / Go / Submit action button
-                val submitCandidates = listOf("send", "search", "go", "submit")
-                for (btnLabel in submitCandidates) {
-                    val (clicked, _) = clickNode(btnLabel)
-                    if (clicked) {
-                        submitted = true
-                        break
-                    }
-                }
+            return true to if (submitted) {
+                "Typed \"$text\" and submitted."
+            } else {
+                "Typed \"$text\" (tap or click the app's action button to submit)."
             }
-            return true to "Typed \"$text\"${if (submitted) " and submitted" else ""}."
         }
 
         return true to "Typed \"$text\"."

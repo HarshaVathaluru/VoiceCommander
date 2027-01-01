@@ -128,7 +128,8 @@ class FloatingOrbService : Service() {
     private var continuousQuietCount: Int = 0
     private var ttsEnabled: Boolean = false
     private var ttsVoiceId: String = ""
-    private var ttsToneKey: String = "warm_female"
+    private var ttsPitch: Float = VoiceReplyManager.DEFAULT_PITCH
+    private var ttsRate: Float = VoiceReplyManager.DEFAULT_RATE
 
     private lateinit var appLauncher: AppLauncher
     private lateinit var deviceStatus: DeviceStatusProvider
@@ -344,8 +345,10 @@ class FloatingOrbService : Service() {
         confirmBeforeSend = prefs.getBoolean(MainActivity.KEY_CONFIRM_SEND, true)
         ttsEnabled = prefs.getBoolean(MainActivity.KEY_TTS_ENABLED, false)
         ttsVoiceId = prefs.getString(MainActivity.KEY_TTS_VOICE_NAME, "").orEmpty()
-        ttsToneKey = prefs.getString(MainActivity.KEY_TTS_TONE, "warm_female").orEmpty()
-            .ifBlank { "warm_female" }
+        ttsPitch = prefs.getFloat(MainActivity.KEY_TTS_PITCH, VoiceReplyManager.DEFAULT_PITCH)
+            .coerceIn(0.6f, 1.6f)
+        ttsRate = prefs.getFloat(MainActivity.KEY_TTS_RATE, VoiceReplyManager.DEFAULT_RATE)
+            .coerceIn(0.6f, 1.6f)
     }
 
     private fun buildNotification(): Notification {
@@ -808,10 +811,12 @@ class FloatingOrbService : Service() {
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
 
-            val localeTag = Locale.getDefault().toLanguageTag().ifBlank { "en-IN" }
+            val localeTag = Locale.getDefault().toLanguageTag().trim()
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                if (localeTag.isNotEmpty() && !localeTag.equals("und", ignoreCase = true)) {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                }
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, mode == ListenMode.WAKE_STANDBY)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 if (mode == ListenMode.WAKE_STANDBY) {
@@ -880,7 +885,7 @@ class FloatingOrbService : Service() {
                     showToast(plan.message)
                     if (ttsEnabled) {
                         shouldWaitForSpeech = true
-                        voiceReply.speak(plan.message, ttsVoiceId, ttsToneKey) {
+                        voiceReply.speak(plan.message, ttsVoiceId, ttsPitch, ttsRate) {
                             isBusy = false
                             scheduleNextAfterCommand()
                         }
@@ -900,7 +905,7 @@ class FloatingOrbService : Service() {
                 showToast(summary)
                 if (ttsEnabled && summary.isNotBlank()) {
                     shouldWaitForSpeech = true
-                    voiceReply.speak(summary, ttsVoiceId, ttsToneKey) {
+                    voiceReply.speak(summary, ttsVoiceId, ttsPitch, ttsRate) {
                         isBusy = false
                         scheduleNextAfterCommand()
                     }

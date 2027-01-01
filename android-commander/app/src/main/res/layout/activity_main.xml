@@ -73,7 +73,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Local Android Operator · v1.4"
+                    android:text="Local Android Operator · v1.5"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
             </LinearLayout>
@@ -174,7 +174,7 @@
                 android:layout_height="48dp"
                 android:layout_marginTop="12dp"
                 android:background="@drawable/bg_input"
-                android:hint="Type a command (e.g. open camera)"
+                android:hint="Type a command for your phone"
                 android:imeOptions="actionSend"
                 android:inputType="text"
                 android:paddingStart="14dp"
@@ -262,7 +262,7 @@
                     android:layout_height="46dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_input"
-                    android:hint="Enter your wake name (e.g. Nova)"
+                    android:hint="Enter your custom wake name"
                     android:inputType="textCapWords"
                     android:paddingStart="14dp"
                     android:paddingEnd="14dp"
@@ -394,20 +394,38 @@
                 android:popupBackground="@color/bg_card_elevated" />
 
             <TextView
+                android:id="@+id/txtPitchLabel"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:text="Speaking Tone"
+                android:text="Pitch: 1.00x"
                 android:textColor="@color/text_muted"
                 android:textSize="11sp" />
 
-            <Spinner
-                android:id="@+id/spinnerVoiceTone"
+            <SeekBar
+                android:id="@+id/seekPitch"
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
-                android:layout_marginTop="4dp"
-                android:background="@drawable/bg_input"
-                android:popupBackground="@color/bg_card_elevated" />
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:max="100"
+                android:progress="40" />
+
+            <TextView
+                android:id="@+id/txtRateLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Speed: 1.00x"
+                android:textColor="@color/text_muted"
+                android:textSize="11sp" />
+
+            <SeekBar
+                android:id="@+id/seekRate"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:max="100"
+                android:progress="40" />
 
             <LinearLayout
                 android:layout_width="match_parent"

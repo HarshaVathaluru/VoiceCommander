@@ -21,10 +21,12 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Locale
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -52,7 +54,8 @@ class MainActivity : AppCompatActivity() {
         const val KEY_CONFIRM_SEND = "confirm_before_send"
         const val KEY_TTS_ENABLED = "tts_reply_enabled"
         const val KEY_TTS_VOICE_NAME = "tts_voice_name"
-        const val KEY_TTS_TONE = "tts_tone_key"
+        const val KEY_TTS_PITCH = "tts_pitch"
+        const val KEY_TTS_RATE = "tts_rate"
     }
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -88,7 +91,10 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var switchVoiceReply: Switch
     private lateinit var spinnerVoice: Spinner
-    private lateinit var spinnerVoiceTone: Spinner
+    private lateinit var txtPitchLabel: TextView
+    private lateinit var seekPitch: SeekBar
+    private lateinit var txtRateLabel: TextView
+    private lateinit var seekRate: SeekBar
     private lateinit var btnPreviewVoice: Button
     private lateinit var btnMoreVoices: Button
     private lateinit var txtVoiceReplyHint: TextView
@@ -152,7 +158,10 @@ class MainActivity : AppCompatActivity() {
 
         switchVoiceReply = findViewById(R.id.switchVoiceReply)
         spinnerVoice = findViewById(R.id.spinnerVoice)
-        spinnerVoiceTone = findViewById(R.id.spinnerVoiceTone)
+        txtPitchLabel = findViewById(R.id.txtPitchLabel)
+        seekPitch = findViewById(R.id.seekPitch)
+        txtRateLabel = findViewById(R.id.txtRateLabel)
+        seekRate = findViewById(R.id.seekRate)
         btnPreviewVoice = findViewById(R.id.btnPreviewVoice)
         btnMoreVoices = findViewById(R.id.btnMoreVoices)
         txtVoiceReplyHint = findViewById(R.id.txtVoiceReplyHint)
@@ -348,18 +357,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupVoiceReplyControls(prefs: android.content.SharedPreferences) {
-        val toneLabels = VoiceReplyManager.TONE_PRESETS.map { it.label }
-        val toneAdapter = ArrayAdapter(this, R.layout.item_voice_spinner, toneLabels).apply {
-            setDropDownViewResource(R.layout.item_voice_dropdown)
-        }
-        spinnerVoiceTone.adapter = toneAdapter
-
-        val savedTone = prefs.getString(KEY_TTS_TONE, "warm_female").orEmpty()
-        val toneIndex = VoiceReplyManager.TONE_PRESETS.indexOfFirst { it.key == savedTone }.coerceAtLeast(0)
+        val savedPitch = prefs.getFloat(KEY_TTS_PITCH, VoiceReplyManager.DEFAULT_PITCH).coerceIn(0.6f, 1.6f)
+        val savedRate = prefs.getFloat(KEY_TTS_RATE, VoiceReplyManager.DEFAULT_RATE).coerceIn(0.6f, 1.6f)
         isUpdatingUi = true
-        spinnerVoiceTone.setSelection(toneIndex, false)
+        seekPitch.progress = ((savedPitch - 0.6f) * 100f).toInt().coerceIn(0, 100)
+        seekRate.progress = ((savedRate - 0.6f) * 100f).toInt().coerceIn(0, 100)
         switchVoiceReply.isChecked = prefs.getBoolean(KEY_TTS_ENABLED, false)
         isUpdatingUi = false
+        txtPitchLabel.text = String.format(Locale.ROOT, "Pitch: %.2fx", savedPitch)
+        txtRateLabel.text = String.format(Locale.ROOT, "Speed: %.2fx", savedRate)
 
         populateVoiceSpinner(prefs)
 
@@ -385,16 +391,33 @@ class MainActivity : AppCompatActivity() {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        spinnerVoiceTone.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (isUpdatingUi) return
-                val preset = VoiceReplyManager.TONE_PRESETS.getOrNull(position) ?: return
-                prefs.edit().putString(KEY_TTS_TONE, preset.key).apply()
-                notifyOrbReload()
+        seekPitch.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val value = (0.6f + progress / 100f).coerceIn(0.6f, 1.6f)
+                txtPitchLabel.text = String.format(Locale.ROOT, "Pitch: %.2fx", value)
+                if (fromUser) {
+                    prefs.edit().putFloat(KEY_TTS_PITCH, value).apply()
+                    notifyOrbReload()
+                }
             }
 
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
+        seekRate.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val value = (0.6f + progress / 100f).coerceIn(0.6f, 1.6f)
+                txtRateLabel.text = String.format(Locale.ROOT, "Speed: %.2fx", value)
+                if (fromUser) {
+                    prefs.edit().putFloat(KEY_TTS_RATE, value).apply()
+                    notifyOrbReload()
+                }
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
 
         btnPreviewVoice.setOnClickListener {
             if (!voiceReply.isReady()) {
@@ -402,14 +425,15 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             val voiceId = prefs.getString(KEY_TTS_VOICE_NAME, "").orEmpty()
-            val toneKey = prefs.getString(KEY_TTS_TONE, "warm_female").orEmpty()
+            val pitch = prefs.getFloat(KEY_TTS_PITCH, VoiceReplyManager.DEFAULT_PITCH)
+            val rate = prefs.getFloat(KEY_TTS_RATE, VoiceReplyManager.DEFAULT_RATE)
             val wakeName = prefs.getString(KEY_WAKE_NAME, "").orEmpty().trim()
             val sample = if (wakeName.isNotEmpty()) {
                 "Hey! I'm $wakeName. I'm all set and happy to help you with anything on your phone!"
             } else {
                 "Hey there! I'm Voice Commander, ready whenever you need me!"
             }
-            voiceReply.speak(sample, voiceId, toneKey)
+            voiceReply.speak(sample, voiceId, pitch, rate)
         }
 
         btnMoreVoices.setOnClickListener {
@@ -506,7 +530,8 @@ class MainActivity : AppCompatActivity() {
                         voiceReply.speak(
                             plan.message,
                             prefs.getString(KEY_TTS_VOICE_NAME, "").orEmpty(),
-                            prefs.getString(KEY_TTS_TONE, "warm_female").orEmpty(),
+                            prefs.getFloat(KEY_TTS_PITCH, VoiceReplyManager.DEFAULT_PITCH),
+                            prefs.getFloat(KEY_TTS_RATE, VoiceReplyManager.DEFAULT_RATE),
                         )
                     }
                     return@launch
@@ -526,7 +551,8 @@ class MainActivity : AppCompatActivity() {
                     voiceReply.speak(
                         spoken,
                         prefs.getString(KEY_TTS_VOICE_NAME, "").orEmpty(),
-                        prefs.getString(KEY_TTS_TONE, "warm_female").orEmpty(),
+                        prefs.getFloat(KEY_TTS_PITCH, VoiceReplyManager.DEFAULT_PITCH),
+                        prefs.getFloat(KEY_TTS_RATE, VoiceReplyManager.DEFAULT_RATE),
                     )
                 }
             } catch (e: Exception) {

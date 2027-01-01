@@ -14,16 +14,10 @@ data class VoiceOption(
     val label: String,
 )
 
-data class VoiceTonePreset(
-    val key: String,
-    val label: String,
-    val pitch: Float,
-    val rate: Float,
-)
-
 /**
  * Optional on-device friendly voice reply engine using Android TextToSpeech.
- * Dynamically discovers real installed voices on the user's phone (no hardcoded fake voice lists).
+ * Dynamically lists ALL real voices installed on the phone (no hardcoded language filters
+ * or fixed gender presets) with user-controlled pitch and speaking-rate sliders.
  * Fires an `onDone` callback so SpeechRecognizer stays paused while speaking (prevents self-echo).
  */
 class VoiceReplyManager(
@@ -33,16 +27,8 @@ class VoiceReplyManager(
 
     companion object {
         const val VOICE_DEFAULT_ID = ""
-
-        val TONE_PRESETS = listOf(
-            VoiceTonePreset("warm_female", "Warm / Girl Tone", pitch = 1.18f, rate = 1.00f),
-            VoiceTonePreset("bright", "Bright & Cheerful", pitch = 1.28f, rate = 1.05f),
-            VoiceTonePreset("natural", "Natural", pitch = 1.00f, rate = 1.00f),
-            VoiceTonePreset("calm_deep", "Calm & Deep", pitch = 0.88f, rate = 0.96f),
-        )
-
-        fun presetByKey(key: String?): VoiceTonePreset =
-            TONE_PRESETS.firstOrNull { it.key == key } ?: TONE_PRESETS.first()
+        const val DEFAULT_PITCH = 1.0f
+        const val DEFAULT_RATE = 1.0f
     }
 
     private val appContext = context.applicationContext
@@ -91,7 +77,8 @@ class VoiceReplyManager(
     fun isReady(): Boolean = isInitialized && !isShutDown
 
     /**
-     * Returns real voices installed on this Android device, with English / device locale prioritized.
+     * Returns ALL real voices installed on this Android device, prioritizing the device's own
+     * locale and offline voices first. Zero hardcoded language filters.
      */
     fun getAvailableVoices(): List<VoiceOption> {
         val list = ArrayList<VoiceOption>()
@@ -107,24 +94,17 @@ class VoiceReplyManager(
         }
 
         val deviceLang = Locale.getDefault().language.lowercase(Locale.ROOT)
-        val filtered = voices
-            .filter { v ->
-                val lang = v.locale?.language?.lowercase(Locale.ROOT).orEmpty()
-                lang == "en" || lang == deviceLang
-            }
-            .sortedWith(
-                compareByDescending<Voice> { v ->
-                    val lang = v.locale?.language?.lowercase(Locale.ROOT).orEmpty()
-                    lang == "en"
-                }.thenByDescending { v ->
-                    // Prefer local offline voices first for fast, reliable replies
-                    !v.isNetworkConnectionRequired
-                }.thenBy { v -> v.locale?.displayName.orEmpty() }
-                    .thenBy { v -> v.name },
-            )
+        val sorted = voices.sortedWith(
+            compareByDescending<Voice> { v ->
+                v.locale?.language?.lowercase(Locale.ROOT).orEmpty() == deviceLang
+            }.thenByDescending { v ->
+                !v.isNetworkConnectionRequired
+            }.thenBy { v -> v.locale?.displayName.orEmpty() }
+                .thenBy { v -> v.name },
+        )
 
         val labelCounts = HashMap<String, Int>()
-        for (voice in filtered) {
+        for (voice in sorted) {
             val baseLabel = formatVoiceLabel(voice)
             val count = (labelCounts[baseLabel] ?: 0) + 1
             labelCounts[baseLabel] = count
@@ -137,7 +117,8 @@ class VoiceReplyManager(
     fun speak(
         text: String,
         voiceId: String,
-        toneKey: String,
+        pitch: Float = DEFAULT_PITCH,
+        rate: Float = DEFAULT_RATE,
         onDone: (() -> Unit)? = null,
     ) {
         val clean = text.trim()
@@ -147,7 +128,7 @@ class VoiceReplyManager(
             return
         }
 
-        applyVoiceSettings(engine, voiceId, toneKey)
+        applyVoiceSettings(engine, voiceId, pitch, rate)
 
         cancelSafetyTimeout()
         pendingCallback = onDone
@@ -190,11 +171,15 @@ class VoiceReplyManager(
         tts = null
     }
 
-    private fun applyVoiceSettings(engine: TextToSpeech, voiceId: String, toneKey: String) {
-        val preset = presetByKey(toneKey)
+    private fun applyVoiceSettings(
+        engine: TextToSpeech,
+        voiceId: String,
+        pitch: Float,
+        rate: Float,
+    ) {
         try {
-            engine.setPitch(preset.pitch)
-            engine.setSpeechRate(preset.rate)
+            engine.setPitch(pitch.coerceIn(0.6f, 1.6f))
+            engine.setSpeechRate(rate.coerceIn(0.6f, 1.6f))
         } catch (_: Exception) {
         }
 
@@ -210,12 +195,7 @@ class VoiceReplyManager(
         }
 
         try {
-            val langResult = engine.setLanguage(Locale.getDefault())
-            if (langResult == TextToSpeech.LANG_MISSING_DATA ||
-                langResult == TextToSpeech.LANG_NOT_SUPPORTED
-            ) {
-                engine.setLanguage(Locale.US)
-            }
+            engine.setLanguage(Locale.getDefault())
         } catch (_: Exception) {
         }
     }
