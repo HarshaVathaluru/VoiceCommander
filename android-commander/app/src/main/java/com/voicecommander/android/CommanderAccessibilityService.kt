@@ -56,18 +56,22 @@ class CommanderAccessibilityService : AccessibilityService() {
         return root.packageName?.toString().orEmpty()
     }
 
-    fun readScreenNodes(maxNodes: Int = 45): List<ScreenNode> {
+    fun readScreenNodes(maxNodes: Int = 90): List<ScreenNode> {
         val root = rootInActiveWindow ?: return emptyList()
-        val results = ArrayList<ScreenNode>()
+        val interactive = ArrayList<ScreenNode>()
+        val passive = ArrayList<ScreenNode>()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         val rect = Rect()
+        var visited = 0
 
-        while (queue.isNotEmpty() && results.size < maxNodes) {
+        while (queue.isNotEmpty() && visited < 420 && (interactive.size < maxNodes)) {
             val node = queue.removeFirst()
+            visited++
             val text = node.text?.toString()?.trim().orEmpty()
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
             val viewId = node.viewIdResourceName?.substringAfter(":id/").orEmpty()
+            val isActionable = node.isEditable || node.isClickable || node.isScrollable
             val isInteresting = node.isVisibleToUser && (
                 text.isNotEmpty() ||
                     desc.isNotEmpty() ||
@@ -78,25 +82,34 @@ class CommanderAccessibilityService : AccessibilityService() {
 
             if (isInteresting) {
                 node.getBoundsInScreen(rect)
-                results.add(
-                    ScreenNode(
-                        text = text.take(80),
-                        contentDescription = desc.take(80),
-                        className = node.className?.toString()?.substringAfterLast('.').orEmpty(),
-                        viewId = viewId.take(40),
-                        clickable = node.isClickable,
-                        editable = node.isEditable,
-                        scrollable = node.isScrollable,
-                        bounds = "[${rect.left},${rect.top}-${rect.right},${rect.bottom}]",
-                    ),
+                val snap = ScreenNode(
+                    text = text.take(80),
+                    contentDescription = desc.take(80),
+                    className = node.className?.toString()?.substringAfterLast('.').orEmpty(),
+                    viewId = viewId.take(40),
+                    clickable = node.isClickable,
+                    editable = node.isEditable,
+                    scrollable = node.isScrollable,
+                    bounds = "[${rect.left},${rect.top}-${rect.right},${rect.bottom}]",
                 )
+                if (isActionable || desc.isNotEmpty()) {
+                    interactive.add(snap)
+                } else if (passive.size < maxNodes) {
+                    passive.add(snap)
+                }
             }
 
             for (i in 0 until node.childCount) {
                 node.getChild(i)?.let { queue.add(it) }
             }
         }
-        return results
+        val combined = ArrayList<ScreenNode>(maxNodes)
+        combined.addAll(interactive.take(maxNodes))
+        val remaining = (maxNodes - combined.size).coerceAtLeast(0)
+        if (remaining > 0) {
+            combined.addAll(passive.take(remaining))
+        }
+        return combined
     }
 
     fun clickNode(query: String): Pair<Boolean, String> {
@@ -235,11 +248,26 @@ class CommanderAccessibilityService : AccessibilityService() {
             return false to "Could not enter text into the field."
         }
 
-        if (pressEnter && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            editable.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        if (pressEnter) {
+            var submitted = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                submitted = editable.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }
+            if (!submitted) {
+                // Fallback: look for a visible Send / Search / Go / Submit action button
+                val submitCandidates = listOf("send", "search", "go", "submit")
+                for (btnLabel in submitCandidates) {
+                    val (clicked, _) = clickNode(btnLabel)
+                    if (clicked) {
+                        submitted = true
+                        break
+                    }
+                }
+            }
+            return true to "Typed \"$text\"${if (submitted) " and submitted" else ""}."
         }
 
-        return true to "Typed \"$text\"${if (pressEnter) " and submitted" else ""}."
+        return true to "Typed \"$text\"."
     }
 
     fun scroll(direction: String): Pair<Boolean, String> {
@@ -320,7 +348,7 @@ class CommanderAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun collectAllNodes(root: AccessibilityNodeInfo, limit: Int = 250): List<AccessibilityNodeInfo> {
+    private fun collectAllNodes(root: AccessibilityNodeInfo, limit: Int = 420): List<AccessibilityNodeInfo> {
         val list = ArrayList<AccessibilityNodeInfo>()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)

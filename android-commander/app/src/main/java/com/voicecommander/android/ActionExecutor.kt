@@ -22,8 +22,12 @@ class ActionExecutor(
 ) {
 
     companion object {
-        private val SENSITIVE_PATTERN = Regex(
-            "\\b(send|delete|remove|pay|purchase|buy|checkout|transfer|uninstall|lock|reset|factory|format)\\b",
+        private val DESTRUCTIVE_PATTERN = Regex(
+            "\\b(delete|remove|pay|purchase|buy|checkout|transfer|uninstall|lock|reset|factory|format)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+        private val SEND_PATTERN = Regex(
+            "\\b(send|submit|post|reply)\\b",
             RegexOption.IGNORE_CASE,
         )
         private val SAFE_URL_PATTERN = Regex(
@@ -34,6 +38,7 @@ class ActionExecutor(
 
     suspend fun execute(
         steps: List<ActionStep>,
+        confirmBeforeSend: Boolean = true,
         onConfirm: suspend (ActionStep, String) -> Boolean,
     ): ExecutionResult {
         if (steps.isEmpty()) {
@@ -44,7 +49,11 @@ class ActionExecutor(
         var allOk = true
 
         for ((index, step) in steps.withIndex()) {
-            val sensitive = step.requiresConfirmation || isSensitiveStep(step)
+            val isSendAction = isSendStep(step)
+            val isDestructive = isDestructiveStep(step)
+            val sensitive = isDestructive ||
+                (isSendAction && confirmBeforeSend) ||
+                (step.requiresConfirmation && (!isSendAction || confirmBeforeSend))
             if (sensitive) {
                 val desc = step.reason.ifBlank { describeStep(step) }
                 val approved = onConfirm(step, desc)
@@ -112,7 +121,7 @@ class ActionExecutor(
             }
 
             if (step.action == "click" && index < steps.lastIndex) {
-                delay(450L)
+                delay(260L)
             }
         }
 
@@ -128,12 +137,12 @@ class ActionExecutor(
         while (System.currentTimeMillis() < deadline) {
             val active = CommanderAccessibilityService.instance?.getActivePackage().orEmpty()
             if (active.equals(pkg, ignoreCase = true)) {
-                delay(500L)
+                delay(320L)
                 return
             }
-            delay(250L)
+            delay(120L)
         }
-        delay(400L)
+        delay(220L)
     }
 
     private fun openSafeUrl(rawUrl: String): Pair<Boolean, String> {
@@ -152,14 +161,22 @@ class ActionExecutor(
         }
     }
 
-    private fun isSensitiveStep(step: ActionStep): Boolean {
+    private fun isDestructiveStep(step: ActionStep): Boolean {
         return when (step.action) {
             "global_action" -> {
                 val t = step.target.lowercase(Locale.ROOT)
                 t == "lock" || t == "lock_screen"
             }
-            "click" -> SENSITIVE_PATTERN.containsMatchIn(step.target)
-            "type_text" -> step.pressEnter && SENSITIVE_PATTERN.containsMatchIn(step.target)
+            "click" -> DESTRUCTIVE_PATTERN.containsMatchIn(step.target)
+            "type_text" -> step.pressEnter && DESTRUCTIVE_PATTERN.containsMatchIn(step.target)
+            else -> false
+        }
+    }
+
+    private fun isSendStep(step: ActionStep): Boolean {
+        return when (step.action) {
+            "click" -> SEND_PATTERN.containsMatchIn(step.target)
+            "type_text" -> step.pressEnter && (SEND_PATTERN.containsMatchIn(step.target) || step.reason.contains("send", ignoreCase = true))
             else -> false
         }
     }

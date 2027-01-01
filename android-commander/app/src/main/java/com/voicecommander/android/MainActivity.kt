@@ -47,6 +47,9 @@ class MainActivity : AppCompatActivity() {
         const val KEY_GEMINI_API = "gemini_api_key"
         const val KEY_WAKE_NAME = "wake_word_name"
         const val KEY_WAKE_ENABLED = "wake_word_enabled"
+        const val KEY_CONTINUOUS_MODE = "continuous_listen_mode"
+        const val KEY_SCREEN_OFF_WAKE = "screen_off_wake_enabled"
+        const val KEY_CONFIRM_SEND = "confirm_before_send"
         const val KEY_TTS_ENABLED = "tts_reply_enabled"
         const val KEY_TTS_VOICE_NAME = "tts_voice_name"
         const val KEY_TTS_TONE = "tts_tone_key"
@@ -76,6 +79,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnSaveKey: Button
 
     private lateinit var switchWakeWord: Switch
+    private lateinit var switchContinuous: Switch
+    private lateinit var switchScreenOffWake: Switch
+    private lateinit var switchConfirmSend: Switch
     private lateinit var editWakeName: EditText
     private lateinit var btnSaveWake: Button
     private lateinit var txtWakeHint: TextView
@@ -137,6 +143,9 @@ class MainActivity : AppCompatActivity() {
         btnSaveKey = findViewById(R.id.btnSaveKey)
 
         switchWakeWord = findViewById(R.id.switchWakeWord)
+        switchContinuous = findViewById(R.id.switchContinuous)
+        switchScreenOffWake = findViewById(R.id.switchScreenOffWake)
+        switchConfirmSend = findViewById(R.id.switchConfirmSend)
         editWakeName = findViewById(R.id.editWakeName)
         btnSaveWake = findViewById(R.id.btnSaveWake)
         txtWakeHint = findViewById(R.id.txtWakeHint)
@@ -252,6 +261,29 @@ class MainActivity : AppCompatActivity() {
                 .apply()
             notifyOrbReload()
             refreshStatus()
+        }
+
+        switchContinuous.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingUi) return@setOnCheckedChangeListener
+            prefs.edit().putBoolean(KEY_CONTINUOUS_MODE, isChecked).apply()
+            notifyOrbReload()
+            refreshStatus()
+        }
+
+        switchScreenOffWake.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingUi) return@setOnCheckedChangeListener
+            if (isChecked && !isIgnoringBatteryOptimizations()) {
+                Toast.makeText(this, "Allow Unrestricted Battery below for reliable screen-off wake.", Toast.LENGTH_LONG).show()
+            }
+            prefs.edit().putBoolean(KEY_SCREEN_OFF_WAKE, isChecked).apply()
+            notifyOrbReload()
+            refreshStatus()
+        }
+
+        switchConfirmSend.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingUi) return@setOnCheckedChangeListener
+            prefs.edit().putBoolean(KEY_CONFIRM_SEND, isChecked).apply()
+            notifyOrbReload()
         }
 
         btnToggleOrb.setOnClickListener {
@@ -480,7 +512,10 @@ class MainActivity : AppCompatActivity() {
                     return@launch
                 }
 
-                val result = executor.execute(plan.steps) { _, prompt ->
+                val result = executor.execute(
+                    plan.steps,
+                    confirmBeforeSend = prefs.getBoolean(KEY_CONFIRM_SEND, true),
+                ) { _, prompt ->
                     confirmInDialog(prompt)
                 }
 
@@ -526,6 +561,9 @@ class MainActivity : AppCompatActivity() {
         val keyOk = prefs.getString(KEY_GEMINI_API, "").orEmpty().isNotBlank()
         val wakeName = prefs.getString(KEY_WAKE_NAME, "").orEmpty().trim()
         val wakeOn = prefs.getBoolean(KEY_WAKE_ENABLED, false) && wakeName.isNotEmpty()
+        val continuousOn = prefs.getBoolean(KEY_CONTINUOUS_MODE, false)
+        val screenOffWakeOn = prefs.getBoolean(KEY_SCREEN_OFF_WAKE, false)
+        val confirmSendOn = prefs.getBoolean(KEY_CONFIRM_SEND, true)
         val ttsOn = prefs.getBoolean(KEY_TTS_ENABLED, false)
         val appCount = appLauncher.listInstalledApps().size
         val orbRunning = FloatingOrbService.isRunning
@@ -541,6 +579,9 @@ class MainActivity : AppCompatActivity() {
 
         isUpdatingUi = true
         switchWakeWord.isChecked = wakeOn
+        switchContinuous.isChecked = continuousOn
+        switchScreenOffWake.isChecked = screenOffWakeOn
+        switchConfirmSend.isChecked = confirmSendOn
         switchVoiceReply.isChecked = ttsOn
         isUpdatingUi = false
 

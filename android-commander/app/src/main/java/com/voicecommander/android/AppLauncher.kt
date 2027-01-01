@@ -23,7 +23,19 @@ data class LaunchResult(
  */
 class AppLauncher(private val context: Context) {
 
-    fun listInstalledApps(): List<InstalledApp> {
+    @Volatile
+    private var cachedApps: List<InstalledApp> = emptyList()
+
+    @Volatile
+    private var lastCacheMs: Long = 0L
+
+    fun listInstalledApps(forceRefresh: Boolean = false): List<InstalledApp> {
+        val now = System.currentTimeMillis()
+        val snapshot = cachedApps
+        if (!forceRefresh && snapshot.isNotEmpty() && now - lastCacheMs < 90_000L) {
+            return snapshot
+        }
+
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -44,7 +56,10 @@ class AppLauncher(private val context: Context) {
                 seen[pkg] = InstalledApp(label = label, packageName = pkg)
             }
         }
-        return seen.values.sortedBy { it.label.lowercase(Locale.ROOT) }
+        val sorted = seen.values.sortedBy { it.label.lowercase(Locale.ROOT) }
+        cachedApps = sorted
+        lastCacheMs = now
+        return sorted
     }
 
     fun findBestMatch(query: String): InstalledApp? {

@@ -105,7 +105,7 @@ Rules:
 
         val appLabels = installedApps.take(180).joinToString(", ") { it.label }
         val nodesJson = JSONArray()
-        for (n in screenNodes.take(45)) {
+        for (n in screenNodes.take(75)) {
             nodesJson.put(
                 JSONObject().apply {
                     if (n.text.isNotEmpty()) put("text", n.text)

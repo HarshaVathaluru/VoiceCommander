@@ -73,7 +73,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Local Android Operator · v1.3"
+                    android:text="Local Android Operator · v1.4"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
             </LinearLayout>
@@ -293,6 +293,46 @@
                 android:text="Tip: Android may play a brief mic chime during continuous standby. Toggle Hands-Free OFF anytime."
                 android:textColor="@color/text_muted"
                 android:textSize="11sp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="12dp"
+                android:layout_marginBottom="10dp"
+                android:background="#1A334155" />
+
+            <Switch
+                android:id="@+id/switchContinuous"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp"
+                android:text="Continuous Listening (follow-up commands)"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+
+            <Switch
+                android:id="@+id/switchScreenOffWake"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp"
+                android:text="Wake Screen on Wake Name (uses more battery)"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+
+            <Switch
+                android:id="@+id/switchConfirmSend"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:checked="true"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp"
+                android:text="Confirm Before Send (turn OFF for instant send)"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
         </LinearLayout>
 
         <!-- Friendly Voice Reply Card -->
