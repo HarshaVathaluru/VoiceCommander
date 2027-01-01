@@ -1,17 +1,20 @@
 package com.voicecommander.android
 
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.animation.ObjectAnimator
-import android.animation.PropertyValuesHolder
-import android.animation.ValueAnimator
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
@@ -19,6 +22,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -37,6 +41,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -48,16 +53,21 @@ import kotlin.coroutines.resume
 import kotlin.math.abs
 
 /**
- * Always-available draggable floating orb overlay.
- * Supports both:
- *  - Tap-to-talk (instant active command listening)
- *  - Optional Hands-Free Custom Wake Name (continuous standby listening for the user's chosen name)
+ * Always-available draggable floating orb overlay (v1.2).
+ * Long-running stability features:
+ *  - Session-ID guard prevents stale SpeechRecognizer callback races (fixes ERROR_CLIENT loops).
+ *  - Exponential backoff & cooldown prevents Speech Service throttling (ERROR_RECOGNIZER_BUSY).
+ *  - 25-second stuck-recognizer watchdog recovers silently if the system recognizer hangs.
+ *  - Screen-state receiver pauses standby while screen is locked/off and resumes on wake/unlock.
+ *  - Optional on-device recognizer for wake standby (API 31+) with automatic fallback.
  */
 class FloatingOrbService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "voice_commander_orb"
         private const val NOTIF_ID = 4102
+        private const val WAKE_LOCK_TIMEOUT_MS = 9L * 60L * 1000L
+        private const val WATCHDOG_MS = 25_000L
 
         const val ACTION_RELOAD_SETTINGS = "com.voicecommander.android.RELOAD_SETTINGS"
         const val ACTION_STOP_SERVICE = "com.voicecommander.android.STOP_ORB"
@@ -69,6 +79,10 @@ class FloatingOrbService : Service() {
 
         @Volatile
         var isWakeActive: Boolean = false
+            private set
+
+        @Volatile
+        var lastStatusText: String = "Idle"
             private set
     }
 
@@ -90,11 +104,21 @@ class FloatingOrbService : Service() {
     private var ringAnimator: ObjectAnimator? = null
 
     private var speechRecognizer: SpeechRecognizer? = null
+    private var activeSessionId: Long = 0L
     private var listenMode: ListenMode = ListenMode.IDLE
     private var isBusy = false
     private var isDestroyedFlag = false
+    private var isScreenInteractive = true
     private var wakeMatchedInUtterance = false
+    private var consecutiveErrors = 0
+    private var onDeviceFailureCount = 0
+    private var allowOnDeviceStandby = true
+    private var currentSessionUsedOnDevice = false
+
     private var pendingWakeRestart: Runnable? = null
+    private var watchdogRunnable: Runnable? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var screenReceiverRegistered = false
 
     private var wakeWordEnabled: Boolean = false
     private var wakeWord: String = ""
@@ -104,12 +128,46 @@ class FloatingOrbService : Service() {
     private lateinit var planner: GeminiPlanner
     private lateinit var executor: ActionExecutor
 
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    isScreenInteractive = false
+                    cancelWatchdog()
+                    cancelPendingWakeRestart()
+                    destroySpeechRecognizer()
+                    releaseWakeLock()
+                    lastStatusText = "Paused (screen off)"
+                }
+                Intent.ACTION_SCREEN_ON,
+                Intent.ACTION_USER_PRESENT -> {
+                    val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                    isScreenInteractive = pm.isInteractive
+                    val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+                    if (isScreenInteractive && !km.isKeyguardLocked) {
+                        consecutiveErrors = 0
+                        if (wakeWordEnabled && !isBusy) {
+                            acquireWakeLockIfNeeded()
+                            scheduleIdleOrWakeState(initialDelayMs = 600L)
+                        }
+                    } else if (isScreenInteractive && wakeWordEnabled) {
+                        lastStatusText = "Waiting for unlock"
+                    }
+                }
+            }
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         isRunning = true
         isDestroyedFlag = false
+        lastStatusText = "Starting..."
+
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        isScreenInteractive = pm.isInteractive
 
         appLauncher = AppLauncher(this)
         deviceStatus = DeviceStatusProvider(this)
@@ -118,6 +176,7 @@ class FloatingOrbService : Service() {
 
         loadWakeSettings()
         startForegroundSafely()
+        registerScreenReceiver()
 
         if (!Settings.canDrawOverlays(this)) {
             showToast("Grant Overlay permission to show the floating orb.")
@@ -126,7 +185,8 @@ class FloatingOrbService : Service() {
         }
 
         attachOrbOverlay()
-        scheduleIdleOrWakeState(initialDelayMs = 400L)
+        acquireWakeLockIfNeeded()
+        scheduleIdleOrWakeState(initialDelayMs = 500L)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -136,13 +196,22 @@ class FloatingOrbService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_LISTEN_NOW -> {
-                if (!isBusy) startListening(ListenMode.ACTIVE_COMMAND)
+                if (!isBusy) {
+                    consecutiveErrors = 0
+                    startListening(ListenMode.ACTIVE_COMMAND)
+                }
             }
             ACTION_RELOAD_SETTINGS -> {
                 loadWakeSettings()
+                consecutiveErrors = 0
                 updateNotification()
+                if (wakeWordEnabled) {
+                    acquireWakeLockIfNeeded()
+                } else {
+                    releaseWakeLock()
+                }
                 if (!isBusy && listenMode != ListenMode.ACTIVE_COMMAND) {
-                    scheduleIdleOrWakeState(initialDelayMs = 250L)
+                    scheduleIdleOrWakeState(initialDelayMs = 350L)
                 }
             }
         }
@@ -153,7 +222,11 @@ class FloatingOrbService : Service() {
         isDestroyedFlag = true
         isRunning = false
         isWakeActive = false
+        lastStatusText = "Stopped"
+        cancelWatchdog()
         cancelPendingWakeRestart()
+        unregisterScreenReceiver()
+        releaseWakeLock()
         serviceScope.cancel()
         mainHandler.post {
             stopRingPulse()
@@ -161,6 +234,53 @@ class FloatingOrbService : Service() {
             removeOrbOverlay()
         }
         super.onDestroy()
+    }
+
+    private fun registerScreenReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        screenReceiverRegistered = true
+    }
+
+    private fun unregisterScreenReceiver() {
+        if (!screenReceiverRegistered) return
+        try {
+            unregisterReceiver(screenReceiver)
+        } catch (_: Exception) {
+        }
+        screenReceiverRegistered = false
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireWakeLockIfNeeded() {
+        if (!wakeWordEnabled || isDestroyedFlag || !isScreenInteractive) return
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VoiceCommander::WakeStandby")
+                    .apply { setReferenceCounted(false) }
+            }
+            wakeLock?.let { wl ->
+                if (!wl.isHeld) {
+                    wl.acquire(WAKE_LOCK_TIMEOUT_MS)
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            wakeLock?.let { wl ->
+                if (wl.isHeld) wl.release()
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun loadWakeSettings() {
@@ -284,14 +404,16 @@ class FloatingOrbService : Service() {
                     if (abs(dx) > 12 || abs(dy) > 12) moved = true
                     params.x = startX + dx
                     params.y = startY + dy
-                    windowManager?.updateViewLayout(view, params)
+                    try {
+                        windowManager?.updateViewLayout(view, params)
+                    } catch (_: Exception) {
+                    }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
                         onOrbTapped()
                     } else {
-                        // Gently snap to nearest screen edge
                         val screenW = resources.displayMetrics.widthPixels
                         val edgeMargin = 16
                         val viewW = view.width.coerceAtLeast(150)
@@ -333,14 +455,22 @@ class FloatingOrbService : Service() {
             showToast("Still running the previous command.")
             return
         }
+        consecutiveErrors = 0
         if (listenMode == ListenMode.ACTIVE_COMMAND) {
+            cancelWatchdog()
             cancelPendingWakeRestart()
             destroySpeechRecognizer()
-            scheduleIdleOrWakeState(initialDelayMs = 300L)
+            scheduleIdleOrWakeState(initialDelayMs = 450L)
         } else {
             vibratePulse(28L)
             startListening(ListenMode.ACTIVE_COMMAND)
         }
+    }
+
+    private fun isDeviceUnlocked(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        return pm.isInteractive && !km.isKeyguardLocked
     }
 
     private fun scheduleIdleOrWakeState(initialDelayMs: Long) {
@@ -348,9 +478,16 @@ class FloatingOrbService : Service() {
         if (isDestroyedFlag || isBusy) return
 
         if (wakeWordEnabled && wakeWord.isNotEmpty()) {
+            if (!isDeviceUnlocked()) {
+                lastStatusText = "Paused until phone unlocks"
+                updateOrbVisual(ListenMode.WAKE_STANDBY)
+                return
+            }
+            acquireWakeLockIfNeeded()
             updateOrbVisual(ListenMode.WAKE_STANDBY)
+            lastStatusText = "Listening for \"$wakeWord\""
             val task = Runnable {
-                if (!isDestroyedFlag && !isBusy && wakeWordEnabled) {
+                if (!isDestroyedFlag && !isBusy && wakeWordEnabled && isDeviceUnlocked()) {
                     startListening(ListenMode.WAKE_STANDBY)
                 }
             }
@@ -359,6 +496,7 @@ class FloatingOrbService : Service() {
         } else {
             destroySpeechRecognizer()
             listenMode = ListenMode.IDLE
+            lastStatusText = "Ready (tap orb)"
             updateOrbVisual(ListenMode.IDLE)
         }
     }
@@ -368,27 +506,80 @@ class FloatingOrbService : Service() {
         pendingWakeRestart = null
     }
 
+    private fun armWatchdog(sessionId: Long) {
+        cancelWatchdog()
+        val task = Runnable {
+            if (isDestroyedFlag || isBusy || sessionId != activeSessionId) return@Runnable
+            // Recognizer hung silently — recycle cleanly without crashing
+            destroySpeechRecognizer()
+            scheduleIdleOrWakeState(initialDelayMs = 900L)
+        }
+        watchdogRunnable = task
+        mainHandler.postDelayed(task, WATCHDOG_MS)
+    }
+
+    private fun cancelWatchdog() {
+        watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        watchdogRunnable = null
+    }
+
+    private fun createRecognizerForMode(mode: ListenMode): SpeechRecognizer {
+        currentSessionUsedOnDevice = false
+        if (mode == ListenMode.WAKE_STANDBY &&
+            allowOnDeviceStandby &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        ) {
+            try {
+                if (SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+                    currentSessionUsedOnDevice = true
+                    return SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+                }
+            } catch (_: Exception) {
+                currentSessionUsedOnDevice = false
+            }
+        }
+        return SpeechRecognizer.createSpeechRecognizer(this)
+    }
+
     private fun startListening(mode: ListenMode) {
         if (isDestroyedFlag) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            lastStatusText = "Speech recognition unavailable"
             showToast("Speech recognition is not available on this device.")
             return
         }
 
+        cancelWatchdog()
         cancelPendingWakeRestart()
         wakeMatchedInUtterance = false
 
         mainHandler.post {
             if (isDestroyedFlag) return@post
             destroySpeechRecognizer()
+
+            val sessionId = ++activeSessionId
             listenMode = mode
             updateOrbVisual(mode)
+            lastStatusText = if (mode == ListenMode.ACTIVE_COMMAND) {
+                "Listening for command..."
+            } else {
+                "Listening for \"$wakeWord\""
+            }
 
-            val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+            val recognizer = try {
+                createRecognizerForMode(mode)
+            } catch (_: Exception) {
+                lastStatusText = "Mic service unavailable — retrying"
+                scheduleIdleOrWakeState(2500L)
+                return@post
+            }
             speechRecognizer = recognizer
+            armWatchdog(sessionId)
 
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
+                    if (sessionId != activeSessionId || isDestroyedFlag) return
+                    consecutiveErrors = 0
                     updateOrbVisual(listenMode)
                 }
 
@@ -397,48 +588,75 @@ class FloatingOrbService : Service() {
                 override fun onBufferReceived(buffer: ByteArray?) {}
 
                 override fun onEndOfSpeech() {
+                    if (sessionId != activeSessionId || isDestroyedFlag) return
                     if (listenMode == ListenMode.ACTIVE_COMMAND) {
                         setOrbActing()
                     }
                 }
 
                 override fun onError(error: Int) {
+                    if (sessionId != activeSessionId || isDestroyedFlag) return
+                    cancelWatchdog()
                     val currentMode = listenMode
+                    val usedOnDevice = currentSessionUsedOnDevice
                     destroySpeechRecognizer()
 
                     if (isDestroyedFlag || isBusy) return
 
-                    if (currentMode == ListenMode.WAKE_STANDBY && wakeWordEnabled) {
-                        val backoffMs = when (error) {
-                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                                showToast("Grant Microphone permission for hands-free listening.")
-                                wakeWordEnabled = false
-                                isWakeActive = false
-                                updateOrbVisual(ListenMode.IDLE)
-                                return
-                            }
-                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
-                            SpeechRecognizer.ERROR_AUDIO -> 1500L
-                            SpeechRecognizer.ERROR_NETWORK,
-                            SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
-                            SpeechRecognizer.ERROR_SERVER -> 2000L
-                            SpeechRecognizer.ERROR_NO_MATCH,
-                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 450L
-                            else -> 900L
+                    // Fall back cleanly if on-device model is missing or throttled
+                    if (usedOnDevice && error in setOf(4, 5, 10, 11, 12, 13)) {
+                        onDeviceFailureCount++
+                        if (onDeviceFailureCount >= 2) {
+                            allowOnDeviceStandby = false
                         }
-                        scheduleIdleOrWakeState(backoffMs)
+                    }
+
+                    if (currentMode == ListenMode.WAKE_STANDBY && wakeWordEnabled) {
+                        if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                            lastStatusText = "Microphone permission needed"
+                            showToast("Grant Microphone permission for hands-free listening.")
+                            wakeWordEnabled = false
+                            isWakeActive = false
+                            releaseWakeLock()
+                            updateOrbVisual(ListenMode.IDLE)
+                            return
+                        }
+
+                        val isQuietNoMatch = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                            error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                        val delayMs = if (isQuietNoMatch) {
+                            consecutiveErrors = 0
+                            700L
+                        } else {
+                            consecutiveErrors = (consecutiveErrors + 1).coerceAtMost(5)
+                            lastStatusText = "${friendlyError(error)} — auto-recovering"
+                            when (error) {
+                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                                SpeechRecognizer.ERROR_AUDIO -> minOf(12_000L, 1800L * consecutiveErrors)
+                                SpeechRecognizer.ERROR_NETWORK,
+                                SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                                SpeechRecognizer.ERROR_SERVER,
+                                10, // ERROR_TOO_MANY_REQUESTS
+                                11 -> minOf(12_000L, 2000L * consecutiveErrors) // ERROR_SERVER_DISCONNECTED
+                                else -> minOf(10_000L, 1000L * consecutiveErrors)
+                            }
+                        }
+                        scheduleIdleOrWakeState(delayMs)
                     } else {
                         if (error != SpeechRecognizer.ERROR_NO_MATCH &&
                             error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT &&
                             error != SpeechRecognizer.ERROR_CLIENT
                         ) {
-                            showToast("Voice error ($error). Tap orb to retry.")
+                            val msg = friendlyError(error)
+                            lastStatusText = msg
+                            showToast(msg)
                         }
-                        scheduleIdleOrWakeState(500L)
+                        scheduleIdleOrWakeState(700L)
                     }
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
+                    if (sessionId != activeSessionId || isDestroyedFlag) return
                     if (listenMode != ListenMode.WAKE_STANDBY || wakeMatchedInUtterance) return
                     val partial = partialResults
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -455,6 +673,9 @@ class FloatingOrbService : Service() {
                 }
 
                 override fun onResults(results: Bundle?) {
+                    if (sessionId != activeSessionId || isDestroyedFlag) return
+                    cancelWatchdog()
+                    consecutiveErrors = 0
                     val currentMode = listenMode
                     val spoken = results
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -472,25 +693,22 @@ class FloatingOrbService : Service() {
                             if (trailing.isNotBlank()) {
                                 handleCommand(trailing)
                             } else {
-                                // User spoke the wake name alone -> listen for the command right away
                                 mainHandler.postDelayed({
                                     if (!isDestroyedFlag && !isBusy) {
                                         startListening(ListenMode.ACTIVE_COMMAND)
                                     }
-                                }, 180L)
+                                }, 260L)
                             }
                         } else {
-                            scheduleIdleOrWakeState(400L)
+                            scheduleIdleOrWakeState(700L)
                         }
                         return
                     }
 
-                    // ACTIVE_COMMAND
                     if (spoken.isEmpty()) {
-                        scheduleIdleOrWakeState(450L)
+                        scheduleIdleOrWakeState(650L)
                         return
                     }
-                    // Strip accidental wake name prefix if user repeated it
                     val cleaned = extractAfterWakeWord(spoken, wakeWord)?.takeIf { it.isNotBlank() } ?: spoken
                     handleCommand(cleaned)
                 }
@@ -505,26 +723,31 @@ class FloatingOrbService : Service() {
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, mode == ListenMode.WAKE_STANDBY)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 if (mode == ListenMode.WAKE_STANDBY) {
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
                 }
             }
             try {
                 recognizer.startListening(intent)
             } catch (_: Exception) {
+                cancelWatchdog()
                 destroySpeechRecognizer()
-                scheduleIdleOrWakeState(1200L)
+                scheduleIdleOrWakeState(1800L)
             }
         }
     }
 
     private fun destroySpeechRecognizer() {
-        try {
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
-        } catch (_: Exception) {
-        }
+        // Bump session ID first so any late binder callbacks from the old recognizer are ignored
+        activeSessionId++
+        val old = speechRecognizer
         speechRecognizer = null
+        if (old != null) {
+            try {
+                old.destroy()
+            } catch (_: Exception) {
+            }
+        }
         if (!isBusy && listenMode != ListenMode.IDLE) {
             listenMode = ListenMode.IDLE
         }
@@ -534,13 +757,16 @@ class FloatingOrbService : Service() {
         val prefs = getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
         val apiKey = prefs.getString(MainActivity.KEY_GEMINI_API, "").orEmpty().trim()
         if (apiKey.isEmpty()) {
+            lastStatusText = "Gemini API key missing"
             showToast("Open Voice Commander and save your Gemini API key first.")
-            scheduleIdleOrWakeState(800L)
+            scheduleIdleOrWakeState(900L)
             return
         }
 
+        cancelWatchdog()
         cancelPendingWakeRestart()
         isBusy = true
+        lastStatusText = "Running: $command"
         setOrbActing()
 
         serviceScope.launch {
@@ -556,6 +782,7 @@ class FloatingOrbService : Service() {
                 )
 
                 if (!plan.ok) {
+                    lastStatusText = plan.message
                     showToast(plan.message)
                     return@launch
                 }
@@ -563,14 +790,34 @@ class FloatingOrbService : Service() {
                 val result = executor.execute(plan.steps) { _, prompt ->
                     confirmViaOverlayDialog(prompt)
                 }
-                showToast(result.summary.ifBlank { plan.message })
+                val summary = result.summary.ifBlank { plan.message }
+                lastStatusText = summary
+                showToast(summary)
             } catch (e: Exception) {
-                showToast("Error: ${e.localizedMessage ?: "unknown"}")
+                val msg = "Error: ${e.localizedMessage ?: "unknown"}"
+                lastStatusText = msg
+                showToast(msg)
             } finally {
                 isBusy = false
-                scheduleIdleOrWakeState(750L)
+                scheduleIdleOrWakeState(900L)
             }
         }
+    }
+
+    private fun friendlyError(code: Int): String = when (code) {
+        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Voice network timeout"
+        SpeechRecognizer.ERROR_NETWORK -> "Voice network issue"
+        SpeechRecognizer.ERROR_AUDIO -> "Microphone busy"
+        SpeechRecognizer.ERROR_SERVER -> "Speech service busy"
+        SpeechRecognizer.ERROR_CLIENT -> "Speech client reset"
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected"
+        SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that"
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Recognizer busy"
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Mic permission denied"
+        10 -> "Speech rate limit"
+        11 -> "Speech service disconnected"
+        12, 13 -> "Offline voice pack unavailable"
+        else -> "Voice error ($code)"
     }
 
     private suspend fun confirmViaOverlayDialog(prompt: String): Boolean =
@@ -685,10 +932,6 @@ class FloatingOrbService : Service() {
         }
     }
 
-    /**
-     * Returns the command text after the user's custom wake name (empty string if wake name was spoken alone),
-     * or null if the wake name was not detected in the transcript.
-     */
     private fun extractAfterWakeWord(transcript: String, configuredWake: String): String? {
         val wakeTokens = normalizeTokens(configuredWake)
         if (wakeTokens.isEmpty()) return null

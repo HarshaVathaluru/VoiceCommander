@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.View
@@ -58,11 +59,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtA11yPill: TextView
     private lateinit var txtOverlayPill: TextView
     private lateinit var txtMicPill: TextView
+    private lateinit var txtBatteryOptPill: TextView
     private lateinit var txtKeyPill: TextView
 
     private lateinit var btnAccessibility: Button
     private lateinit var btnOverlay: Button
     private lateinit var btnMic: Button
+    private lateinit var btnBatteryOpt: Button
     private lateinit var editApiKey: EditText
     private lateinit var btnSaveKey: Button
 
@@ -108,11 +111,13 @@ class MainActivity : AppCompatActivity() {
         txtA11yPill = findViewById(R.id.txtA11yPill)
         txtOverlayPill = findViewById(R.id.txtOverlayPill)
         txtMicPill = findViewById(R.id.txtMicPill)
+        txtBatteryOptPill = findViewById(R.id.txtBatteryOptPill)
         txtKeyPill = findViewById(R.id.txtKeyPill)
 
         btnAccessibility = findViewById(R.id.btnAccessibility)
         btnOverlay = findViewById(R.id.btnOverlay)
         btnMic = findViewById(R.id.btnMic)
+        btnBatteryOpt = findViewById(R.id.btnBatteryOpt)
         editApiKey = findViewById(R.id.editApiKey)
         btnSaveKey = findViewById(R.id.btnSaveKey)
 
@@ -157,6 +162,17 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             permissionLauncher.launch(permissions.toTypedArray())
+        }
+
+        btnBatteryOpt.setOnClickListener {
+            try {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+            } catch (_: Exception) {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
         }
 
         btnSaveKey.setOnClickListener {
@@ -372,6 +388,7 @@ class MainActivity : AppCompatActivity() {
         val a11yOk = isAccessibilityEnabled()
         val overlayOk = Settings.canDrawOverlays(this)
         val micOk = hasMicPermission()
+        val batteryOk = isIgnoringBatteryOptimizations()
         val keyOk = prefs.getString(KEY_GEMINI_API, "").orEmpty().isNotBlank()
         val wakeName = prefs.getString(KEY_WAKE_NAME, "").orEmpty().trim()
         val wakeOn = prefs.getBoolean(KEY_WAKE_ENABLED, false) && wakeName.isNotEmpty()
@@ -381,6 +398,7 @@ class MainActivity : AppCompatActivity() {
         updatePill(txtA11yPill, a11yOk, "ON", "OFF")
         updatePill(txtOverlayPill, overlayOk, "ON", "OFF")
         updatePill(txtMicPill, micOk, "ON", "OFF")
+        updatePill(txtBatteryOptPill, batteryOk, "UNRESTRICTED", "OPTIMIZED")
         updatePill(txtKeyPill, keyOk, "SAVED", "NOT SET")
 
         txtAppsChip.text = "$appCount Installed Apps"
@@ -404,7 +422,7 @@ class MainActivity : AppCompatActivity() {
                 txtHeroBadge.text = "HANDS-FREE"
                 txtHeroBadge.setBackgroundResource(R.drawable.bg_pill_ok)
                 txtHeroBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
-                txtOrbSummary.text = "Say \"$wakeName\" anytime (or tap the orb) to control any app."
+                txtOrbSummary.text = "Say \"$wakeName\" anytime · ${FloatingOrbService.lastStatusText}"
             } else {
                 txtHeroBadge.text = "ORB LIVE"
                 txtHeroBadge.setBackgroundResource(R.drawable.bg_pill_ok)
@@ -436,6 +454,11 @@ class MainActivity : AppCompatActivity() {
     private fun hasMicPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
 
     private fun isAccessibilityEnabled(): Boolean {
         val expected = ComponentName(this, CommanderAccessibilityService::class.java)

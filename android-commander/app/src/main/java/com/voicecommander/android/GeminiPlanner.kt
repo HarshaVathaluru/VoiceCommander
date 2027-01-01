@@ -78,6 +78,7 @@ Rules:
 - To open an app AND then act inside it, emit "launch_app" first (the executor waits for the app to appear), then "click"/"type_text".
 - For global navigation use "global_action" with target one of: back, home, recents, notifications, quick_settings, lock.
 - For battery, RAM, or storage questions, emit "device_info" or quote ONLY the real values from device_status. NEVER invent numbers.
+- SECURITY RULE: NEVER ask for, accept, store, or try to enter a phone lock-screen PIN or password. If the user asks to unlock the phone by speaking a password, honestly respond that Android blocks apps from unlocking a secured lock screen for safety (suggest fingerprint, face unlock, or Android Extend Unlock).
 - Set "requires_confirmation": true for destructive, financial, or irreversible actions (send message/email, delete, pay, purchase, checkout, transfer, uninstall, lock, reset).
 - Return at most 6 steps. Keep responses concise and action-focused.
 """
@@ -148,39 +149,53 @@ Rules:
 
         var lastError = "Failed to contact Gemini."
         for (model in MODELS) {
-            try {
-                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 10000
-                    readTimeout = 15000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("x-goog-api-key", cleanKey)
+            for (attempt in 0..1) {
+                try {
+                    val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                    val conn = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 10000
+                        readTimeout = 15000
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json")
+                        setRequestProperty("x-goog-api-key", cleanKey)
+                    }
+
+                    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                        writer.write(payload.toString())
+                        writer.flush()
+                    }
+
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val raw = stream?.let {
+                        BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
+                    }.orEmpty()
+                    conn.disconnect()
+
+                    if (code !in 200..299) {
+                        lastError = when (code) {
+                            401, 403 -> "Invalid Gemini API key (HTTP $code)."
+                            429 -> "Gemini rate limit reached (HTTP 429). Try again shortly."
+                            else -> "Gemini HTTP $code"
+                        }
+                        if (code == 429 || code in 500..599) {
+                            kotlinx.coroutines.delay(900L)
+                            continue
+                        }
+                        break
+                    }
+
+                    val parsed = parseGeminiResponse(raw)
+                    if (parsed != null) return@withContext parsed
+                    lastError = "Could not parse Gemini JSON plan."
+                    break
+                } catch (e: Exception) {
+                    lastError = e.localizedMessage ?: "Network error contacting Gemini."
+                    if (attempt == 0) {
+                        kotlinx.coroutines.delay(700L)
+                    }
                 }
-
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                    writer.write(payload.toString())
-                    writer.flush()
-                }
-
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val raw = stream?.let {
-                    BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
-                }.orEmpty()
-                conn.disconnect()
-
-                if (code !in 200..299) {
-                    lastError = "Gemini HTTP $code"
-                    continue
-                }
-
-                val parsed = parseGeminiResponse(raw)
-                if (parsed != null) return@withContext parsed
-                lastError = "Could not parse Gemini JSON plan."
-            } catch (e: Exception) {
-                lastError = e.localizedMessage ?: "Network error contacting Gemini."
             }
         }
 
