@@ -13,8 +13,8 @@ A standalone Kotlin Android app (`com.voicecommander.android`) that discovers an
 | `DeviceStatusProvider.kt` | Reads genuine battery percentage/charging state, RAM usage, and free storage directly from Android APIs. |
 | `GeminiPlanner.kt` | Sends the user command + discovered app labels + live screen nodes + real device summary to Gemini (`x-goog-api-key` header) and parses an allowlisted JSON plan (`<= 6` steps). |
 | `ActionExecutor.kt` | Runs plan steps sequentially, waits for app window transitions after `launch_app`, blocks unsafe URL schemes, and requires confirmation for sensitive actions (`send`, `delete`, `pay`, `purchase`, `checkout`, `transfer`, `uninstall`, `lock`, `reset`). |
-| `FloatingOrbService.kt` | Foreground microphone service displaying a draggable floating orb over any app. Tap the orb to speak via Android `SpeechRecognizer`. |
-| `MainActivity.kt` | Permissions dashboard, local Gemini API key storage (`SharedPreferences`), floating orb toggle, and typed test command runner. |
+| `FloatingOrbService.kt` | Foreground microphone service displaying a draggable, edge-snapping glowing floating orb with optional **Custom Wake Name** hands-free listening (say your chosen name + command without tapping). |
+| `MainActivity.kt` | Astra Obsidian edge-to-edge dashboard, live status pills, custom wake name controls, local Gemini API key storage (`SharedPreferences`), floating orb toggle, and typed command console. |
 
 ## Build & Install
 

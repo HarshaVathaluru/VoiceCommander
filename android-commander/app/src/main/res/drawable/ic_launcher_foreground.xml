@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer signal ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,54m-31,0a31,31 0,1 1,62 0a31,31 0,1 1,-62 0"
+        android:strokeAlpha="0.40"
+        android:strokeColor="#22D3EE"
+        android:strokeWidth="2.2" />
+
+    <!-- Core glowing orb -->
+    <path android:pathData="M54,54m-23,0a23,23 0,1 1,46 0a23,23 0,1 1,-46 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endColor="#6366F1"
+                android:endX="74"
+                android:endY="74"
+                android:startColor="#22D3EE"
+                android:startX="34"
+                android:startY="32"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
+
+    <!-- Inner specular highlight -->
+    <path
+        android:fillColor="#33FFFFFF"
+        android:pathData="M42,40 C47,33 61,33 66,40 C60,36 48,36 42,40 Z" />
+
+    <!-- Symmetrical audio waveform bars centered at (54, 54) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M40.5,51.5 a1.5,1.5 0,0 1,3 0 v5 a1.5,1.5 0,0 1,-3 0 z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M46.5,47.5 a1.5,1.5 0,0 1,3 0 v13 a1.5,1.5 0,0 1,-3 0 z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M52.5,43.5 a1.5,1.5 0,0 1,3 0 v21 a1.5,1.5 0,0 1,-3 0 z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M58.5,47.5 a1.5,1.5 0,0 1,3 0 v13 a1.5,1.5 0,0 1,-3 0 z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M64.5,51.5 a1.5,1.5 0,0 1,3 0 v5 a1.5,1.5 0,0 1,-3 0 z" />
+</vector>

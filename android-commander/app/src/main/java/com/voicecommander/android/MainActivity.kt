@@ -1,6 +1,9 @@
 package com.voicecommander.android
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -10,14 +13,21 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
+import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,16 +41,36 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val PREFS_NAME = "vc_prefs"
         const val KEY_GEMINI_API = "gemini_api_key"
+        const val KEY_WAKE_NAME = "wake_word_name"
+        const val KEY_WAKE_ENABLED = "wake_word_enabled"
     }
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private lateinit var txtStatus: TextView
+    private lateinit var rootScroll: ScrollView
+    private lateinit var rootContainer: View
+    private lateinit var heroRing: View
+    private lateinit var txtHeroBadge: TextView
+    private lateinit var txtAppsChip: TextView
+    private lateinit var txtBatteryChip: TextView
+    private lateinit var txtOrbSummary: TextView
+
+    private lateinit var txtA11yPill: TextView
+    private lateinit var txtOverlayPill: TextView
+    private lateinit var txtMicPill: TextView
+    private lateinit var txtKeyPill: TextView
+
     private lateinit var btnAccessibility: Button
     private lateinit var btnOverlay: Button
     private lateinit var btnMic: Button
     private lateinit var editApiKey: EditText
     private lateinit var btnSaveKey: Button
+
+    private lateinit var switchWakeWord: Switch
+    private lateinit var editWakeName: EditText
+    private lateinit var btnSaveWake: Button
+    private lateinit var txtWakeHint: TextView
+
     private lateinit var btnToggleOrb: Button
     private lateinit var editCommand: EditText
     private lateinit var btnRunCommand: Button
@@ -51,6 +81,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var planner: GeminiPlanner
     private lateinit var executor: ActionExecutor
 
+    private var heroAnimator: ObjectAnimator? = null
+    private var isUpdatingUi = false
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
@@ -59,14 +92,35 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_main)
 
-        txtStatus = findViewById(R.id.txtStatus)
+        rootScroll = findViewById(R.id.rootScroll)
+        rootContainer = findViewById(R.id.rootContainer)
+        applyEdgeToEdgeInsets()
+
+        heroRing = findViewById(R.id.heroRing)
+        txtHeroBadge = findViewById(R.id.txtHeroBadge)
+        txtAppsChip = findViewById(R.id.txtAppsChip)
+        txtBatteryChip = findViewById(R.id.txtBatteryChip)
+        txtOrbSummary = findViewById(R.id.txtOrbSummary)
+
+        txtA11yPill = findViewById(R.id.txtA11yPill)
+        txtOverlayPill = findViewById(R.id.txtOverlayPill)
+        txtMicPill = findViewById(R.id.txtMicPill)
+        txtKeyPill = findViewById(R.id.txtKeyPill)
+
         btnAccessibility = findViewById(R.id.btnAccessibility)
         btnOverlay = findViewById(R.id.btnOverlay)
         btnMic = findViewById(R.id.btnMic)
         editApiKey = findViewById(R.id.editApiKey)
         btnSaveKey = findViewById(R.id.btnSaveKey)
+
+        switchWakeWord = findViewById(R.id.switchWakeWord)
+        editWakeName = findViewById(R.id.editWakeName)
+        btnSaveWake = findViewById(R.id.btnSaveWake)
+        txtWakeHint = findViewById(R.id.txtWakeHint)
+
         btnToggleOrb = findViewById(R.id.btnToggleOrb)
         editCommand = findViewById(R.id.editCommand)
         btnRunCommand = findViewById(R.id.btnRunCommand)
@@ -79,6 +133,9 @@ class MainActivity : AppCompatActivity() {
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         editApiKey.setText(prefs.getString(KEY_GEMINI_API, ""))
+        editWakeName.setText(prefs.getString(KEY_WAKE_NAME, ""))
+
+        startHeroPulse()
 
         btnAccessibility.setOnClickListener {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -107,9 +164,50 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().putString(KEY_GEMINI_API, key).apply()
             Toast.makeText(
                 this,
-                if (key.isNotEmpty()) "Gemini key saved locally on this device." else "Gemini key cleared.",
+                if (key.isNotEmpty()) "Gemini key saved locally." else "Gemini key cleared.",
                 Toast.LENGTH_SHORT,
             ).show()
+            refreshStatus()
+        }
+
+        btnSaveWake.setOnClickListener {
+            val name = editWakeName.text.toString().trim()
+            if (name.isEmpty()) {
+                prefs.edit()
+                    .putString(KEY_WAKE_NAME, "")
+                    .putBoolean(KEY_WAKE_ENABLED, false)
+                    .apply()
+                Toast.makeText(this, "Wake name cleared (Hands-Free turned OFF).", Toast.LENGTH_SHORT).show()
+            } else {
+                prefs.edit().putString(KEY_WAKE_NAME, name).apply()
+                Toast.makeText(this, "Wake name saved: \"$name\"", Toast.LENGTH_SHORT).show()
+            }
+            notifyOrbReload()
+            refreshStatus()
+        }
+
+        switchWakeWord.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingUi) return@setOnCheckedChangeListener
+            val currentName = editWakeName.text.toString().trim()
+            if (isChecked && currentName.isEmpty()) {
+                isUpdatingUi = true
+                switchWakeWord.isChecked = false
+                isUpdatingUi = false
+                Toast.makeText(this, "Enter and save your wake name first.", Toast.LENGTH_SHORT).show()
+                return@setOnCheckedChangeListener
+            }
+            if (isChecked && !hasMicPermission()) {
+                isUpdatingUi = true
+                switchWakeWord.isChecked = false
+                isUpdatingUi = false
+                Toast.makeText(this, "Grant Microphone access first.", Toast.LENGTH_SHORT).show()
+                return@setOnCheckedChangeListener
+            }
+            prefs.edit()
+                .putString(KEY_WAKE_NAME, currentName)
+                .putBoolean(KEY_WAKE_ENABLED, isChecked)
+                .apply()
+            notifyOrbReload()
             refreshStatus()
         }
 
@@ -119,18 +217,33 @@ class MainActivity : AppCompatActivity() {
                 txtLog.text = "Floating orb stopped."
             } else {
                 if (!hasMicPermission()) {
-                    Toast.makeText(this, "Grant Microphone permission first.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Grant Microphone access first.", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
                 if (!Settings.canDrawOverlays(this)) {
-                    Toast.makeText(this, "Enable Floating Orb Overlay permission first.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Enable Floating Orb Overlay first.", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
                 val intent = Intent(this, FloatingOrbService::class.java)
                 ContextCompat.startForegroundService(this, intent)
-                txtLog.text = "Floating orb started. Tap the orb from any app to speak."
+                val wakeName = prefs.getString(KEY_WAKE_NAME, "").orEmpty().trim()
+                val wakeOn = prefs.getBoolean(KEY_WAKE_ENABLED, false) && wakeName.isNotEmpty()
+                txtLog.text = if (wakeOn) {
+                    "Orb active — say \"$wakeName\" anytime or tap the orb."
+                } else {
+                    "Orb active — tap it from any app to speak."
+                }
             }
-            txtStatus.postDelayed({ refreshStatus() }, 250L)
+            txtHeroBadge.postDelayed({ refreshStatus() }, 300L)
+        }
+
+        editCommand.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND) {
+                btnRunCommand.performClick()
+                true
+            } else {
+                false
+            }
         }
 
         btnRunCommand.setOnClickListener {
@@ -151,15 +264,56 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        heroAnimator?.cancel()
         uiScope.cancel()
         super.onDestroy()
+    }
+
+    private fun applyEdgeToEdgeInsets() {
+        val baseLeft = rootContainer.paddingLeft
+        val baseTop = rootContainer.paddingTop
+        val baseRight = rootContainer.paddingRight
+        val baseBottom = rootContainer.paddingBottom
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootScroll) { _, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime(),
+            )
+            rootContainer.setPadding(
+                baseLeft + bars.left,
+                baseTop + bars.top,
+                baseRight + bars.right,
+                baseBottom + bars.bottom,
+            )
+            insets
+        }
+    }
+
+    private fun startHeroPulse() {
+        val sx = PropertyValuesHolder.ofFloat(View.SCALE_X, 0.94f, 1.12f)
+        val sy = PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.94f, 1.12f)
+        val al = PropertyValuesHolder.ofFloat(View.ALPHA, 0.30f, 0.72f)
+        heroAnimator = ObjectAnimator.ofPropertyValuesHolder(heroRing, sx, sy, al).apply {
+            duration = 2000L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            start()
+        }
+    }
+
+    private fun notifyOrbReload() {
+        if (!FloatingOrbService.isRunning) return
+        val intent = Intent(this, FloatingOrbService::class.java).apply {
+            action = FloatingOrbService.ACTION_RELOAD_SETTINGS
+        }
+        startService(intent)
     }
 
     private fun runTestCommand(command: String) {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val apiKey = prefs.getString(KEY_GEMINI_API, "").orEmpty().trim()
         if (apiKey.isEmpty()) {
-            txtLog.text = "Save your Gemini API key above first."
+            txtLog.text = "Save your Gemini API key below first."
             return
         }
 
@@ -214,28 +368,68 @@ class MainActivity : AppCompatActivity() {
         }
 
     private fun refreshStatus() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val a11yOk = isAccessibilityEnabled()
         val overlayOk = Settings.canDrawOverlays(this)
         val micOk = hasMicPermission()
-        val keyOk = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_GEMINI_API, "")
-            .orEmpty()
-            .isNotBlank()
+        val keyOk = prefs.getString(KEY_GEMINI_API, "").orEmpty().isNotBlank()
+        val wakeName = prefs.getString(KEY_WAKE_NAME, "").orEmpty().trim()
+        val wakeOn = prefs.getBoolean(KEY_WAKE_ENABLED, false) && wakeName.isNotEmpty()
         val appCount = appLauncher.listInstalledApps().size
+        val orbRunning = FloatingOrbService.isRunning
 
-        txtStatus.text = buildString {
-            appendLine("Accessibility Control: ${if (a11yOk) "ON" else "OFF"}")
-            appendLine("Floating Orb Overlay: ${if (overlayOk) "ON" else "OFF"}")
-            appendLine("Microphone Permission: ${if (micOk) "ON" else "OFF"}")
-            appendLine("Gemini API Key: ${if (keyOk) "SAVED LOCALLY" else "NOT SET"}")
-            appendLine("Discovered Installed Apps: $appCount")
-            append(deviceStatus.getBatteryInfo())
+        updatePill(txtA11yPill, a11yOk, "ON", "OFF")
+        updatePill(txtOverlayPill, overlayOk, "ON", "OFF")
+        updatePill(txtMicPill, micOk, "ON", "OFF")
+        updatePill(txtKeyPill, keyOk, "SAVED", "NOT SET")
+
+        txtAppsChip.text = "$appCount Installed Apps"
+        txtBatteryChip.text = deviceStatus.getBatteryInfo().replace("Battery: ", "")
+
+        isUpdatingUi = true
+        switchWakeWord.isChecked = wakeOn
+        isUpdatingUi = false
+
+        txtWakeHint.text = if (wakeOn) {
+            "Listening for \"$wakeName\" — say \"$wakeName\" + command (or just \"$wakeName\"). Android may play a brief standby chime."
+        } else {
+            "Tip: Save a name above and toggle Hands-Free ON so you don't have to tap the floating orb."
         }
 
-        btnToggleOrb.text = if (FloatingOrbService.isRunning) {
-            "Stop Floating Orb"
+        if (orbRunning) {
+            btnToggleOrb.text = "Stop Floating Orb"
+            btnToggleOrb.setBackgroundResource(R.drawable.btn_danger_soft)
+            btnToggleOrb.setTextColor(ContextCompat.getColor(this, R.color.accent_crimson))
+            if (wakeOn) {
+                txtHeroBadge.text = "HANDS-FREE"
+                txtHeroBadge.setBackgroundResource(R.drawable.bg_pill_ok)
+                txtHeroBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
+                txtOrbSummary.text = "Say \"$wakeName\" anytime (or tap the orb) to control any app."
+            } else {
+                txtHeroBadge.text = "ORB LIVE"
+                txtHeroBadge.setBackgroundResource(R.drawable.bg_pill_ok)
+                txtHeroBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
+                txtOrbSummary.text = "Orb is floating — tap it from any app to speak."
+            }
         } else {
-            "Start Floating Orb"
+            btnToggleOrb.text = "Start Floating Orb"
+            btnToggleOrb.setBackgroundResource(R.drawable.btn_primary_gradient)
+            btnToggleOrb.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+            txtHeroBadge.text = if (a11yOk && overlayOk && micOk && keyOk) "READY" else "SETUP"
+            txtHeroBadge.setBackgroundResource(R.drawable.bg_pill_accent)
+            txtHeroBadge.setTextColor(ContextCompat.getColor(this, R.color.accent_cyan))
+            txtOrbSummary.text = "Start the floating orb to control any installed app by voice or tap."
+        }
+    }
+
+    private fun updatePill(view: TextView, ok: Boolean, okText: String, offText: String) {
+        view.text = if (ok) okText else offText
+        if (ok) {
+            view.setBackgroundResource(R.drawable.bg_pill_ok)
+            view.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
+        } else {
+            view.setBackgroundResource(R.drawable.bg_pill_off)
+            view.setTextColor(ContextCompat.getColor(this, R.color.accent_crimson))
         }
     }
 
