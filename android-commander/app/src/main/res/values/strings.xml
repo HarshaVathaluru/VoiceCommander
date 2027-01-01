@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Voice Commander</string>
+    <string name="accessibility_label">AI Voice Commander Control</string>
+    <string name="accessibility_description">Lets Voice Commander read on-screen controls, tap buttons, type text, and scroll inside open apps when you issue a command.</string>
+</resources>
