@@ -17,6 +17,8 @@ data class ActionStep(
     val text: String = "",
     val url: String = "",
     val direction: String = "",
+    val setting: String = "",
+    val enabled: Boolean = false,
     val pressEnter: Boolean = false,
     val waitMs: Long = 1000L,
     val requiresConfirmation: Boolean = false,
@@ -32,14 +34,20 @@ data class PlanResult(
 
 /**
  * AI-first dynamic planner powered by Gemini.
- * Receives real installed app labels, live Accessibility screen nodes, and real device stats
- * so it never hallucinates or relies on hardcoded app/site dictionaries.
+ * Dynamically discovers available models via `/v1beta/models` (zero hardcoded model IDs)
+ * and receives real installed apps, live Accessibility nodes, call state, audio route,
+ * screen-lock state, and current assistant settings.
  */
 class GeminiPlanner {
 
     companion object {
         private val ALLOWED_ACTIONS = setOf(
             "launch_app",
+            "play_media",
+            "media_control",
+            "set_setting",
+            "call_action",
+            "wake_or_unlock",
             "click",
             "type_text",
             "scroll",
@@ -61,17 +69,19 @@ class GeminiPlanner {
         private var cachedModelsTimeMs: Long = 0L
 
         private const val SYSTEM_PROMPT = """
-You are AI Voice Commander running natively on an Android phone with real PackageManager and AccessibilityService control.
-Given the user command, the list of genuinely installed apps on this phone, the active foreground package, the visible screen controls (Accessibility nodes), and genuine device status, return ONLY valid JSON matching this schema (no markdown fences):
+You are AI Voice Commander running natively on an Android phone with real PackageManager, AccessibilityService, TelecomManager, and MediaSession control.
+Given the user command, genuinely installed apps, active foreground package, visible Accessibility screen nodes, real device status, call state, audio route, screen-lock state, and current listening settings, return ONLY valid JSON matching this schema (no markdown fences):
 {
   "message": "concise 1-sentence action summary or direct answer",
   "steps": [
     {
-      "action": "launch_app|click|type_text|scroll|global_action|open_url|device_info|wait|respond|ask_user",
-      "target": "exact installed app name or visible UI label/viewId to click or type into",
-      "text": "text to type (for type_text) or message (for respond/ask_user)",
+      "action": "launch_app|play_media|media_control|set_setting|call_action|wake_or_unlock|click|type_text|scroll|global_action|open_url|device_info|wait|respond|ask_user",
+      "target": "exact installed app name, visible UI label/viewId, media_control op (play|pause|play_pause|next|previous|stop), call_action (answer|reject), or wake_or_unlock (wake|unlock)",
+      "text": "text to type (for type_text), media search query (for play_media), or message (for respond/ask_user)",
       "url": "safe https://, http://, tel:, sms:, mailto:, or geo: URL (only for open_url)",
       "direction": "up|down|left|right (only for scroll)",
+      "setting": "continuous_listening|screen_off_wake|confirm_before_send|voice_reply|hands_free (only for set_setting)",
+      "enabled": true,
       "press_enter": false,
       "wait_ms": 1000,
       "requires_confirmation": false,
@@ -82,13 +92,15 @@ Given the user command, the list of genuinely installed apps on this phone, the 
 
 Rules:
 - Fix STT spelling/phonetic errors naturally before planning.
-- To open any installed app, emit "launch_app" with "target" matching the real label from installed_apps. NEVER fabricate an app that isn't installed unless you clearly respond it's missing.
-- To control the currently open app (tap buttons, search, type, scroll, skip, play), emit "click", "type_text", or "scroll" grounded in the provided screen_nodes.
-- To open an app AND then act inside it, emit "launch_app" first (the executor waits for the app to appear), then "click"/"type_text".
-- When sending a message or submitting a form, emit "type_text" followed by an explicit "click" step targeting the real visible submit/send button label or viewId from screen_nodes (never assume Enter alone works).
+- To open any installed app, emit "launch_app" with "target" matching the real label from installed_apps. NEVER fabricate an app that isn't installed.
+- To play a song/music/artist/video, emit "play_media" with "text" set to the search query and optional "target" set to the installed app name if the user asked for a specific app. For pause/resume/next/previous/stop, emit "media_control".
+- To turn ON/OFF continuous listening, wake-screen-on-wake-word, confirm-before-send, friendly voice replies, or hands-free wake word, emit "set_setting" with "setting" and boolean "enabled". Disabling "continuous_listening" must NOT disable "hands_free".
+- When call_state is "ringing" and the user asks to answer/pick up or reject/decline, emit "call_action" with target "answer" or "reject".
+- When the user asks to wake the phone, turn on the screen, or unlock the phone, emit "wake_or_unlock" with target "wake" or "unlock" (NEVER ask for, accept, store, or try to enter a PIN/password).
+- To control the currently open app (tap buttons, search, type, scroll, skip), emit "click", "type_text", or "scroll" grounded in the provided screen_nodes.
+- When sending a message or submitting a form, emit "type_text" followed by an explicit "click" step targeting the real visible submit/send button label or viewId from screen_nodes.
 - For global navigation use "global_action" with target one of: back, home, recents, notifications, quick_settings, lock.
-- For battery, RAM, or storage questions, emit "device_info" or quote ONLY the real values from device_status. NEVER invent numbers.
-- SECURITY RULE: NEVER ask for, accept, store, or try to enter a phone lock-screen PIN or password. If the user asks to unlock the phone by speaking a password, honestly respond that Android blocks apps from unlocking a secured lock screen for safety (suggest fingerprint, face unlock, or Android Extend Unlock).
+- For battery, RAM, or storage questions, emit "device_info" or quote ONLY the real values from device_status.
 - Set "requires_confirmation": true for destructive, financial, or irreversible actions (send message/email, delete, pay, purchase, checkout, transfer, uninstall, lock, reset).
 - Return at most 6 steps. Keep responses concise and action-focused.
 """
@@ -101,6 +113,10 @@ Rules:
         activePackage: String,
         screenNodes: List<ScreenNode>,
         deviceSummary: String,
+        callState: String = "idle",
+        audioSummary: String = "",
+        screenLocked: Boolean = false,
+        settingsSummary: String = "",
         friendlyVoiceReply: Boolean = false,
     ): PlanResult = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
@@ -129,7 +145,7 @@ Rules:
         }
 
         val toneHint = if (friendlyVoiceReply) {
-            "Friendly Voice Talkback is ON: Write \"message\" (and any \"respond\" text) in a warm, friendly, natural conversational 1-2 sentence style like a kind companion talking aloud, while staying honest and concise."
+            "Friendly Voice Talkback is ON: Write \"message\" (and any \"respond\" text) in a warm, friendly, natural conversational 1-2 sentence style while staying honest and concise."
         } else {
             "Action-only mode: Keep \"message\" crisp and concise."
         }
@@ -138,6 +154,10 @@ Rules:
             appendLine(toneHint)
             appendLine("User command: $command")
             appendLine("Active package: ${activePackage.ifBlank { "unknown" }}")
+            appendLine("Call state: $callState")
+            appendLine("Screen locked: $screenLocked")
+            if (audioSummary.isNotBlank()) appendLine("Audio environment: $audioSummary")
+            if (settingsSummary.isNotBlank()) appendLine("Current settings: $settingsSummary")
             appendLine("Device status (real): $deviceSummary")
             appendLine("Installed apps (${installedApps.size} total, showing up to 180): $appLabels")
             appendLine("Visible screen_nodes (${nodesJson.length()}): $nodesJson")
@@ -181,8 +201,8 @@ Rules:
                     val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
                     val conn = (url.openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
-                        connectTimeout = 10000
-                        readTimeout = 15000
+                        connectTimeout = 9000
+                        readTimeout = 14000
                         doOutput = true
                         setRequestProperty("Content-Type", "application/json")
                         setRequestProperty("x-goog-api-key", cleanKey)
@@ -207,7 +227,7 @@ Rules:
                             else -> "Gemini HTTP $code"
                         }
                         if (code == 429 || code in 500..599) {
-                            delay(900L)
+                            delay(800L)
                             continue
                         }
                         break
@@ -220,7 +240,7 @@ Rules:
                 } catch (e: Exception) {
                     lastError = e.localizedMessage ?: "Network error contacting Gemini."
                     if (attempt == 0) {
-                        delay(700L)
+                        delay(600L)
                     }
                 }
             }
@@ -229,10 +249,6 @@ Rules:
         PlanResult(ok = false, message = lastError, error = lastError)
     }
 
-    /**
-     * Dynamically queries Gemini's `/v1beta/models` endpoint to find live `generateContent`
-     * models enabled for this API key — zero hardcoded model names.
-     */
     private fun discoverModels(apiKey: String): List<String> {
         val now = System.currentTimeMillis()
         val keyHash = apiKey.hashCode()
@@ -271,7 +287,6 @@ Rules:
                 if (!supportsGenerate) continue
                 val name = item.optString("name").removePrefix("models/").trim()
                 if (name.isEmpty()) continue
-                // Skip non-text specialized endpoints reported under generateContent
                 if (name.contains("embedding", ignoreCase = true) ||
                     name.contains("imagen", ignoreCase = true) ||
                     name.contains("tts", ignoreCase = true) ||
@@ -283,7 +298,6 @@ Rules:
                 usable.add(name)
             }
 
-            // Prefer fast flash/lite general models first (sorted newest-looking first), limit to top 3
             val ranked = usable.sortedWith(
                 compareByDescending<String> { it.contains("flash-lite", ignoreCase = true) }
                     .thenByDescending { it.contains("flash", ignoreCase = true) }
@@ -337,6 +351,8 @@ Rules:
                         text = item.optString("text").trim(),
                         url = item.optString("url").trim(),
                         direction = item.optString("direction").trim().lowercase(),
+                        setting = item.optString("setting").trim().lowercase(),
+                        enabled = item.optBoolean("enabled", false),
                         pressEnter = item.optBoolean("press_enter", false),
                         waitMs = item.optLong("wait_ms", 1000L).coerceIn(200L, 5000L),
                         requiresConfirmation = item.optBoolean("requires_confirmation", false),

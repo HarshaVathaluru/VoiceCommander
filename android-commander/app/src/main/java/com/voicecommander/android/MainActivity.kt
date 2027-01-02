@@ -4,9 +4,11 @@ import android.Manifest
 import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -52,6 +54,7 @@ class MainActivity : AppCompatActivity() {
         const val KEY_CONTINUOUS_MODE = "continuous_listen_mode"
         const val KEY_SCREEN_OFF_WAKE = "screen_off_wake_enabled"
         const val KEY_CONFIRM_SEND = "confirm_before_send"
+        const val KEY_FOLLOWUP_TIMEOUT_SEC = "followup_timeout_sec"
         const val KEY_TTS_ENABLED = "tts_reply_enabled"
         const val KEY_TTS_VOICE_NAME = "tts_voice_name"
         const val KEY_TTS_PITCH = "tts_pitch"
@@ -62,6 +65,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var rootScroll: ScrollView
     private lateinit var rootContainer: View
+    private lateinit var statusBarScrim: View
     private lateinit var heroRing: View
     private lateinit var txtHeroBadge: TextView
     private lateinit var txtAppsChip: TextView
@@ -72,12 +76,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtOverlayPill: TextView
     private lateinit var txtMicPill: TextView
     private lateinit var txtBatteryOptPill: TextView
+    private lateinit var txtCallPill: TextView
     private lateinit var txtKeyPill: TextView
+    private lateinit var txtAudioStatus: TextView
 
     private lateinit var btnAccessibility: Button
     private lateinit var btnOverlay: Button
     private lateinit var btnMic: Button
     private lateinit var btnBatteryOpt: Button
+    private lateinit var btnCallPerm: Button
     private lateinit var editApiKey: EditText
     private lateinit var btnSaveKey: Button
 
@@ -86,6 +93,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var switchScreenOffWake: Switch
     private lateinit var switchConfirmSend: Switch
     private lateinit var editWakeName: EditText
+    private lateinit var editFollowUpTimeout: EditText
     private lateinit var btnSaveWake: Button
     private lateinit var txtWakeHint: TextView
 
@@ -109,10 +117,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var planner: GeminiPlanner
     private lateinit var executor: ActionExecutor
     private lateinit var voiceReply: VoiceReplyManager
+    private lateinit var audioProcessor: AudioSignalProcessor
+    private lateinit var callController: CallController
 
     private var voiceOptions: List<VoiceOption> = listOf(VoiceOption(VoiceReplyManager.VOICE_DEFAULT_ID, "System Default Voice"))
     private var heroAnimator: ObjectAnimator? = null
     private var isUpdatingUi = false
+    private var stateReceiverRegistered = false
+
+    private val stateChangedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            refreshStatus()
+        }
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -127,6 +144,7 @@ class MainActivity : AppCompatActivity() {
 
         rootScroll = findViewById(R.id.rootScroll)
         rootContainer = findViewById(R.id.rootContainer)
+        statusBarScrim = findViewById(R.id.statusBarScrim)
         applyEdgeToEdgeInsets()
 
         heroRing = findViewById(R.id.heroRing)
@@ -139,12 +157,15 @@ class MainActivity : AppCompatActivity() {
         txtOverlayPill = findViewById(R.id.txtOverlayPill)
         txtMicPill = findViewById(R.id.txtMicPill)
         txtBatteryOptPill = findViewById(R.id.txtBatteryOptPill)
+        txtCallPill = findViewById(R.id.txtCallPill)
         txtKeyPill = findViewById(R.id.txtKeyPill)
+        txtAudioStatus = findViewById(R.id.txtAudioStatus)
 
         btnAccessibility = findViewById(R.id.btnAccessibility)
         btnOverlay = findViewById(R.id.btnOverlay)
         btnMic = findViewById(R.id.btnMic)
         btnBatteryOpt = findViewById(R.id.btnBatteryOpt)
+        btnCallPerm = findViewById(R.id.btnCallPerm)
         editApiKey = findViewById(R.id.editApiKey)
         btnSaveKey = findViewById(R.id.btnSaveKey)
 
@@ -153,6 +174,7 @@ class MainActivity : AppCompatActivity() {
         switchScreenOffWake = findViewById(R.id.switchScreenOffWake)
         switchConfirmSend = findViewById(R.id.switchConfirmSend)
         editWakeName = findViewById(R.id.editWakeName)
+        editFollowUpTimeout = findViewById(R.id.editFollowUpTimeout)
         btnSaveWake = findViewById(R.id.btnSaveWake)
         txtWakeHint = findViewById(R.id.txtWakeHint)
 
@@ -175,10 +197,13 @@ class MainActivity : AppCompatActivity() {
         deviceStatus = DeviceStatusProvider(this)
         planner = GeminiPlanner()
         executor = ActionExecutor(this, appLauncher, deviceStatus)
+        audioProcessor = AudioSignalProcessor(this)
+        callController = CallController(this) { _, _ -> }
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         editApiKey.setText(prefs.getString(KEY_GEMINI_API, ""))
         editWakeName.setText(prefs.getString(KEY_WAKE_NAME, ""))
+        editFollowUpTimeout.setText(prefs.getInt(KEY_FOLLOWUP_TIMEOUT_SEC, 30).toString())
 
         voiceReply = VoiceReplyManager(this) {
             populateVoiceSpinner(prefs)
@@ -220,6 +245,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        btnCallPerm.setOnClickListener {
+            permissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_PHONE_STATE,
+                    Manifest.permission.ANSWER_PHONE_CALLS,
+                ),
+            )
+        }
+
         btnSaveKey.setOnClickListener {
             val key = editApiKey.text.toString().trim()
             prefs.edit().putString(KEY_GEMINI_API, key).apply()
@@ -233,15 +267,22 @@ class MainActivity : AppCompatActivity() {
 
         btnSaveWake.setOnClickListener {
             val name = editWakeName.text.toString().trim()
+            val timeoutSec = editFollowUpTimeout.text.toString().trim().toIntOrNull()?.coerceIn(5, 300) ?: 30
+            editFollowUpTimeout.setText(timeoutSec.toString())
             if (name.isEmpty()) {
                 prefs.edit()
                     .putString(KEY_WAKE_NAME, "")
                     .putBoolean(KEY_WAKE_ENABLED, false)
+                    .putInt(KEY_FOLLOWUP_TIMEOUT_SEC, timeoutSec)
                     .apply()
-                Toast.makeText(this, "Wake name cleared (Hands-Free turned OFF).", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Wake name cleared (Hands-Free OFF). Timeout saved: ${timeoutSec}s.", Toast.LENGTH_SHORT).show()
             } else {
-                prefs.edit().putString(KEY_WAKE_NAME, name).apply()
-                Toast.makeText(this, "Wake name saved: \"$name\"", Toast.LENGTH_SHORT).show()
+                prefs.edit()
+                    .putString(KEY_WAKE_NAME, name)
+                    .putInt(KEY_FOLLOWUP_TIMEOUT_SEC, timeoutSec)
+                    .apply()
+                val note = if (name.length <= 3) " (Short name — strict start matching enabled)" else ""
+                Toast.makeText(this, "Saved \"$name\" · ${timeoutSec}s follow-up$note", Toast.LENGTH_LONG).show()
             }
             notifyOrbReload()
             refreshStatus()
@@ -339,6 +380,13 @@ class MainActivity : AppCompatActivity() {
             runTestCommand(cmd)
         }
 
+        ContextCompat.registerReceiver(
+            this,
+            stateChangedReceiver,
+            IntentFilter(FloatingOrbService.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        stateReceiverRegistered = true
         refreshStatus()
     }
 
@@ -348,6 +396,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (stateReceiverRegistered) {
+            try {
+                unregisterReceiver(stateChangedReceiver)
+            } catch (_: Exception) {
+            }
+            stateReceiverRegistered = false
+        }
         heroAnimator?.cancel()
         if (::voiceReply.isInitialized) {
             voiceReply.shutdown()
@@ -468,6 +523,10 @@ class MainActivity : AppCompatActivity() {
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime(),
             )
+            statusBarScrim.layoutParams = statusBarScrim.layoutParams.apply {
+                height = bars.top
+            }
+            statusBarScrim.requestLayout()
             rootContainer.setPadding(
                 baseLeft + bars.left,
                 baseTop + bars.top,
@@ -514,6 +573,10 @@ class MainActivity : AppCompatActivity() {
                 val a11y = CommanderAccessibilityService.instance
                 val apps = appLauncher.listInstalledApps()
                 val ttsOn = prefs.getBoolean(KEY_TTS_ENABLED, false)
+                val audioEnv = audioProcessor.inspect()
+                val km = getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+                val settingsSummary =
+                    "continuous=${prefs.getBoolean(KEY_CONTINUOUS_MODE, false)}, screen_off_wake=${prefs.getBoolean(KEY_SCREEN_OFF_WAKE, false)}, confirm_send=${prefs.getBoolean(KEY_CONFIRM_SEND, true)}, speak_back=$ttsOn, hands_free=${prefs.getBoolean(KEY_WAKE_ENABLED, false)}"
                 val plan = planner.plan(
                     apiKey = apiKey,
                     command = command,
@@ -521,6 +584,10 @@ class MainActivity : AppCompatActivity() {
                     activePackage = a11y?.getActivePackage().orEmpty(),
                     screenNodes = a11y?.readScreenNodes().orEmpty(),
                     deviceSummary = deviceStatus.getSummary(),
+                    callState = callController.currentCallState,
+                    audioSummary = audioEnv.toSummary(),
+                    screenLocked = km?.isKeyguardLocked == true,
+                    settingsSummary = settingsSummary,
                     friendlyVoiceReply = ttsOn,
                 )
 
@@ -538,8 +605,42 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val result = executor.execute(
-                    plan.steps,
+                    steps = plan.steps,
                     confirmBeforeSend = prefs.getBoolean(KEY_CONFIRM_SEND, true),
+                    onSettingChange = { setting, enabled ->
+                        val ok = when (setting) {
+                            "continuous_listening", "continuous", "follow_up" -> {
+                                prefs.edit().putBoolean(KEY_CONTINUOUS_MODE, enabled).apply(); true
+                            }
+                            "screen_off_wake", "wake_screen" -> {
+                                prefs.edit().putBoolean(KEY_SCREEN_OFF_WAKE, enabled).apply(); true
+                            }
+                            "confirm_before_send", "confirm_send" -> {
+                                prefs.edit().putBoolean(KEY_CONFIRM_SEND, enabled).apply(); true
+                            }
+                            "voice_reply", "speak_back" -> {
+                                prefs.edit().putBoolean(KEY_TTS_ENABLED, enabled).apply(); true
+                            }
+                            "hands_free", "wake_word" -> {
+                                prefs.edit().putBoolean(KEY_WAKE_ENABLED, enabled).apply(); true
+                            }
+                            else -> false
+                        }
+                        if (ok) {
+                            notifyOrbReload()
+                            runOnUiThread { refreshStatus() }
+                            true to "Updated $setting to ${if (enabled) "ON" else "OFF"}."
+                        } else {
+                            false to "Unknown setting: $setting"
+                        }
+                    },
+                    onCallAction = { op ->
+                        when (op) {
+                            "answer", "accept", "pick_up" -> callController.answerRingingCall()
+                            "reject", "decline", "end" -> callController.rejectRingingCall()
+                            else -> false to "Unknown call action: $op"
+                        }
+                    },
                 ) { _, prompt ->
                     confirmInDialog(prompt)
                 }
@@ -584,6 +685,7 @@ class MainActivity : AppCompatActivity() {
         val overlayOk = Settings.canDrawOverlays(this)
         val micOk = hasMicPermission()
         val batteryOk = isIgnoringBatteryOptimizations()
+        val callOk = callController.hasReadPhoneStatePermission() && callController.hasAnswerCallPermission()
         val keyOk = prefs.getString(KEY_GEMINI_API, "").orEmpty().isNotBlank()
         val wakeName = prefs.getString(KEY_WAKE_NAME, "").orEmpty().trim()
         val wakeOn = prefs.getBoolean(KEY_WAKE_ENABLED, false) && wakeName.isNotEmpty()
@@ -593,12 +695,16 @@ class MainActivity : AppCompatActivity() {
         val ttsOn = prefs.getBoolean(KEY_TTS_ENABLED, false)
         val appCount = appLauncher.listInstalledApps().size
         val orbRunning = FloatingOrbService.isRunning
+        val audioEnv = audioProcessor.inspect()
 
         updatePill(txtA11yPill, a11yOk, "ON", "OFF")
         updatePill(txtOverlayPill, overlayOk, "ON", "OFF")
         updatePill(txtMicPill, micOk, "ON", "OFF")
         updatePill(txtBatteryOptPill, batteryOk, "UNRESTRICTED", "OPTIMIZED")
+        updatePill(txtCallPill, callOk, "ON", "OFF")
         updatePill(txtKeyPill, keyOk, "SAVED", "NOT SET")
+
+        txtAudioStatus.text = "Audio: ${audioEnv.outputRoute} · Media: ${if (audioEnv.isMediaPlaying) "Playing (strict wake)" else "Idle"} · AEC: ${if (audioEnv.aecAvailable) "Yes" else "No"} · NS: ${if (audioEnv.noiseSuppressorAvailable) "Yes" else "No"}"
 
         txtAppsChip.text = "$appCount Installed Apps"
         txtBatteryChip.text = deviceStatus.getBatteryInfo().replace("Battery: ", "")
@@ -611,10 +717,13 @@ class MainActivity : AppCompatActivity() {
         switchVoiceReply.isChecked = ttsOn
         isUpdatingUi = false
 
-        txtWakeHint.text = if (wakeOn) {
-            "Listening for \"$wakeName\" — say \"$wakeName\" + command (or just \"$wakeName\"). Android may play a brief standby chime."
-        } else {
-            "Tip: Save a name above and toggle Hands-Free ON so you don't have to tap the floating orb."
+        txtWakeHint.text = when {
+            wakeOn && wakeName.length <= 3 ->
+                "\"$wakeName\" is very short — strict start-of-speech matching is active to avoid false triggers from videos. Tap orb for quick menu, long-press to speak."
+            wakeOn ->
+                "Listening for \"$wakeName\". Tap orb for 3-option menu · Long-press to speak immediately."
+            else ->
+                "Tip: Save a wake name (4+ letters works best) and toggle Hands-Free ON. Tap orb anytime for the 3-option quick menu."
         }
 
         if (orbRunning) {
