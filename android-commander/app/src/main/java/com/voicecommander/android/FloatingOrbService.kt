@@ -822,6 +822,7 @@ class FloatingOrbService : Service() {
     }
 
     private fun isCanListenNow(): Boolean {
+        if (isCallRinging()) return true
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         if (screenOffWakeEnabled && wakeWordEnabled) return true
@@ -1062,7 +1063,9 @@ class FloatingOrbService : Service() {
 
                     if (extractAfterWakeWord(partial, wakeWord) != null) {
                         wakeMatchedInUtterance = true
-                        wakeScreen(requestUnlock = false)
+                        if (!isCallRinging()) {
+                            wakeScreen(requestUnlock = false)
+                        }
                         vibratePulse(42L)
                         updateOrbVisual(ListenMode.ACTIVE_COMMAND)
                     }
@@ -1086,7 +1089,9 @@ class FloatingOrbService : Service() {
                         val trailing = extractAfterWakeWord(spoken, wakeWord)
                         if (trailing != null) {
                             if (!wakeMatchedInUtterance) {
-                                wakeScreen(requestUnlock = false)
+                                if (!isCallRinging()) {
+                                    wakeScreen(requestUnlock = false)
+                                }
                                 vibratePulse(42L)
                             }
                             if (continuousMode) activateFollowUpWindow()
@@ -1194,6 +1199,7 @@ class FloatingOrbService : Service() {
                     val settingsSummary =
                         "continuous=$continuousMode, screen_off_wake=$screenOffWakeEnabled, confirm_send=$confirmBeforeSend, speak_back=$ttsEnabled, hands_free=$wakeWordEnabled"
 
+                    val mnl = MediaNotificationListener.instance
                     val plan = planner.plan(
                         apiKey = apiKey,
                         config = llmConfig,
@@ -1203,6 +1209,8 @@ class FloatingOrbService : Service() {
                         screenNodes = a11y?.readScreenNodes().orEmpty(),
                         deviceSummary = deviceStatus.getSummary(),
                         callStateSummary = callController.getDetailedStateSummary(),
+                        mediaSessionSummary = mnl?.getActiveMediaSummary().orEmpty().ifBlank { "none" },
+                        callNotifActions = mnl?.getActiveCallNotificationActions().orEmpty(),
                         audioSummary = audioEnv.toSummary(),
                         screenLocked = km?.isKeyguardLocked == true,
                         settingsSummary = settingsSummary,

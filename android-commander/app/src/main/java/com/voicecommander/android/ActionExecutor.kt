@@ -115,6 +115,16 @@ class ActionExecutor(
                     a11y = a11y,
                 )
                 "media_control" -> executeMediaControl(step.target.ifBlank { step.text })
+                "call_notification_action" -> {
+                    val mnl = MediaNotificationListener.instance
+                        ?: return ExecutionResult(
+                            status = ExecutionStatus.PERMISSION_REQUIRED,
+                            summary = "Enable Media & Call Bridge inside Voice Commander to control call notifications.",
+                            logs = logs,
+                        )
+                    val (st, m) = mnl.triggerCallNotificationAction(step.target.ifBlank { step.text })
+                    st to m
+                }
                 "call_contact" -> executeCallContact(step.target.ifBlank { step.text }, callController)
                 "call_action" -> executeCallAction(step.target.ifBlank { step.text }, callController)
                 "volume_control" -> executeVolumeControl(step.direction.ifBlank { step.target }, callController)
@@ -323,21 +333,29 @@ class ActionExecutor(
         return false
     }
 
-    private fun executeMediaControl(command: String): Pair<ExecutionStatus, String> {
+    private suspend fun executeMediaControl(command: String): Pair<ExecutionStatus, String> {
+        val normalized = command.lowercase(Locale.ROOT).trim()
+        val listener = MediaNotificationListener.instance
+        if (listener != null) {
+            val result = listener.controlMedia(normalized)
+            if (result != null) return result
+        }
+
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             ?: return ExecutionStatus.FAILED to "Audio manager unavailable."
-        val keyCode = when (command.lowercase(Locale.ROOT).trim()) {
+        val keyCode = when (normalized) {
             "play", "resume" -> KeyEvent.KEYCODE_MEDIA_PLAY
             "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
             "play_pause", "toggle" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
-            "next", "skip" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "next", "skip", "change", "next_song" -> KeyEvent.KEYCODE_MEDIA_NEXT
             "previous", "prev", "back" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
             "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
             else -> return ExecutionStatus.NEEDS_CLARIFICATION to "Unsupported media control: $command"
         }
         val ok = dispatchMediaKey(am, keyCode)
         return if (ok) {
-            ExecutionStatus.SUCCESS to "Sent media command: $command."
+            val hint = if (listener == null) " (Enable Media & Call Bridge for verified song switching.)" else ""
+            ExecutionStatus.PARTIAL_SUCCESS to "Sent media command: $command$hint"
         } else {
             ExecutionStatus.FAILED to "Failed to send media command: $command."
         }
@@ -499,9 +517,10 @@ class ActionExecutor(
     private fun dispatchMediaKey(am: AudioManager?, keyCode: Int): Boolean {
         if (am == null) return false
         return try {
-            val now = SystemClock.uptimeMillis()
-            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
-            am.dispatchMediaKeyEvent(KeyEvent(now, now + 20, KeyEvent.ACTION_UP, keyCode, 0))
+            val downTime = SystemClock.uptimeMillis()
+            am.dispatchMediaKeyEvent(KeyEvent(downTime, downTime, KeyEvent.ACTION_DOWN, keyCode, 0))
+            val upTime = SystemClock.uptimeMillis()
+            am.dispatchMediaKeyEvent(KeyEvent(downTime, upTime, KeyEvent.ACTION_UP, keyCode, 0))
             true
         } catch (_: Exception) {
             false

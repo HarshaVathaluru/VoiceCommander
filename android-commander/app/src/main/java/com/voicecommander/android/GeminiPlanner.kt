@@ -56,6 +56,7 @@ class GeminiPlanner {
             "media_control",
             "call_contact",
             "call_action",
+            "call_notification_action",
             "volume_control",
             "copy_text",
             "get_memory",
@@ -91,7 +92,7 @@ Given the user command, rolling 50-second conversation memory, genuinely install
   "reply_lang": "BCP-47 language tag matching the user's spoken language (e.g. te-IN, en-IN, en-US, hi-IN)",
   "steps": [
     {
-      "action": "launch_app|play_media|media_control|call_contact|call_action|volume_control|copy_text|get_memory|navigate|set_setting|wake_or_unlock|click|type_text|scroll|global_action|open_url|device_info|wait|respond|ask_user",
+      "action": "launch_app|play_media|media_control|call_contact|call_action|call_notification_action|volume_control|copy_text|get_memory|navigate|set_setting|wake_or_unlock|click|type_text|scroll|global_action|open_url|device_info|wait|respond|ask_user",
       "target": "exact installed app label, contact name, copy source (previous_response|previous_user|selected_text), navigation destination (or 'home'), call_action (answer|reject|end|speaker_on|speaker_off|mute|unmute|hold|resume|conference|add_caller), media_control (play|pause|play_pause|next|previous|stop), wake_or_unlock (wake|unlock), or visible UI label/viewId",
       "text": "text to type/copy, media search query (for play_media), or message (for respond/ask_user)",
       "url": "safe https://, http://, tel:, sms:, mailto:, geo:, or google.navigation: URL (only for open_url)",
@@ -115,7 +116,8 @@ CRITICAL RULES:
    - Resolve references like "that", "previous one", "do it again", "copy that", "play the same song", "put it on speaker", or "what did I say before?" using the recent conversation memory.
    - For questions asking what the user said earlier, use "get_memory" or quote the real turn from memory — never invent messages.
 3. MULTI-STEP EXECUTION:
-   - When asked to open an app AND play media (e.g. open a music/video app and play a song/category), emit "play_media" with "target" = exact installed app label and "text" = search query (do NOT stop at only "launch_app"!).
+   - To play a song/music/artist/video, emit "play_media" with "text" set to the search query and optional "target" set to the installed app name if the user asked for a specific app. For pause/resume/next/previous/stop/change song, emit "media_control" with target "next", "previous", "pause", "play", "play_pause", or "stop".
+- For incoming ringing calls (answer/pick up/reject/decline), emit "call_action" with target "answer" or "reject". If call_notification_actions are listed, you may follow up with "call_notification_action" targeting the real button label shown ONLY if the call popup requires it.
    - When asked to call a contact by name, emit "call_contact" with "target" = contact name. If no recipient is given, emit "ask_user".
    - When asked to navigate home or to a place, emit "navigate" with "target" = "home" or the place name.
 4. CALL & AUDIO CONTROLS:
@@ -172,6 +174,8 @@ CRITICAL RULES:
         screenNodes: List<ScreenNode>,
         deviceSummary: String,
         callStateSummary: String = "call=idle",
+        mediaSessionSummary: String = "none",
+        callNotifActions: List<String> = emptyList(),
         audioSummary: String = "",
         screenLocked: Boolean = false,
         settingsSummary: String = "",
@@ -219,6 +223,10 @@ CRITICAL RULES:
             appendLine(memorySummary)
             appendLine("Active package: ${activePackage.ifBlank { "unknown" }}")
             appendLine("Call & audio state: $callStateSummary")
+            appendLine("Active media session: $mediaSessionSummary")
+            if (callNotifActions.isNotEmpty()) {
+                appendLine("Active call notification actions: ${callNotifActions.joinToString(", ")}")
+            }
             appendLine("Screen locked: $screenLocked")
             appendLine("Home address saved: $homeConfigured")
             if (audioSummary.isNotBlank()) appendLine("Audio route: $audioSummary")

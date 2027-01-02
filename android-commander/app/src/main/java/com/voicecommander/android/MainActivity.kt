@@ -83,6 +83,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtBatteryOptPill: TextView
     private lateinit var txtCallPill: TextView
     private lateinit var txtContactsPill: TextView
+    private lateinit var txtNotifListenerPill: TextView
     private lateinit var txtKeyPill: TextView
     private lateinit var txtKeyStatus: TextView
     private lateinit var txtAudioStatus: TextView
@@ -93,6 +94,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnBatteryOpt: Button
     private lateinit var btnCallPerm: Button
     private lateinit var btnContactsPerm: Button
+    private lateinit var btnNotifListener: Button
     private lateinit var spinnerLanguage: Spinner
     private lateinit var editMemoryWindow: EditText
     private lateinit var editHomeAddress: EditText
@@ -180,6 +182,7 @@ class MainActivity : AppCompatActivity() {
         txtBatteryOptPill = findViewById(R.id.txtBatteryOptPill)
         txtCallPill = findViewById(R.id.txtCallPill)
         txtContactsPill = findViewById(R.id.txtContactsPill)
+        txtNotifListenerPill = findViewById(R.id.txtNotifListenerPill)
         txtKeyPill = findViewById(R.id.txtKeyPill)
         txtKeyStatus = findViewById(R.id.txtKeyStatus)
         txtAudioStatus = findViewById(R.id.txtAudioStatus)
@@ -190,6 +193,7 @@ class MainActivity : AppCompatActivity() {
         btnBatteryOpt = findViewById(R.id.btnBatteryOpt)
         btnCallPerm = findViewById(R.id.btnCallPerm)
         btnContactsPerm = findViewById(R.id.btnContactsPerm)
+        btnNotifListener = findViewById(R.id.btnNotifListener)
         spinnerLanguage = findViewById(R.id.spinnerLanguage)
         editMemoryWindow = findViewById(R.id.editMemoryWindow)
         editHomeAddress = findViewById(R.id.editHomeAddress)
@@ -303,6 +307,14 @@ class MainActivity : AppCompatActivity() {
                     Manifest.permission.CALL_PHONE,
                 ),
             )
+        }
+
+        btnNotifListener.setOnClickListener {
+            try {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            } catch (_: Exception) {
+                Toast.makeText(this, "Open Settings → Apps → Special app access → Notification access.", Toast.LENGTH_LONG).show()
+            }
         }
 
         btnSavePrefs.setOnClickListener {
@@ -736,6 +748,7 @@ class MainActivity : AppCompatActivity() {
                 val km = getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
                 val settingsSummary =
                     "continuous=${prefs.getBoolean(KEY_CONTINUOUS_MODE, false)}, screen_off_wake=${prefs.getBoolean(KEY_SCREEN_OFF_WAKE, false)}, confirm_send=${prefs.getBoolean(KEY_CONFIRM_SEND, true)}, speak_back=$ttsOn, hands_free=${prefs.getBoolean(KEY_WAKE_ENABLED, false)}"
+                val mnl = MediaNotificationListener.instance
                 val plan = planner.plan(
                     apiKey = apiKey,
                     config = readLlmConfig(prefs),
@@ -745,6 +758,8 @@ class MainActivity : AppCompatActivity() {
                     screenNodes = a11y?.readScreenNodes().orEmpty(),
                     deviceSummary = deviceStatus.getSummary(),
                     callStateSummary = callController.getDetailedStateSummary(),
+                    mediaSessionSummary = mnl?.getActiveMediaSummary().orEmpty().ifBlank { "none" },
+                    callNotifActions = mnl?.getActiveCallNotificationActions().orEmpty(),
                     audioSummary = audioEnv.toSummary(),
                     screenLocked = km?.isKeyguardLocked == true,
                     settingsSummary = settingsSummary,
@@ -852,6 +867,7 @@ class MainActivity : AppCompatActivity() {
         val batteryOk = isIgnoringBatteryOptimizations()
         val callOk = callController.hasReadPhoneStatePermission() && callController.hasAnswerCallPermission()
         val contactsOk = contactFinder.hasReadContactsPermission() && contactFinder.hasCallPhonePermission()
+        val notifListenerOk = MediaNotificationListener.isEnabled(this)
         val keyOk = SecureKeyStore.hasApiKey(this)
         val maskedKey = SecureKeyStore.getMaskedPreview(this)
         val wakeName = prefs.getString(KEY_WAKE_NAME, "").orEmpty().trim()
@@ -870,6 +886,7 @@ class MainActivity : AppCompatActivity() {
         updatePill(txtBatteryOptPill, batteryOk, "UNRESTRICTED", "OPTIMIZED")
         updatePill(txtCallPill, callOk, "ON", "OFF")
         updatePill(txtContactsPill, contactsOk, "ON", "OFF")
+        updatePill(txtNotifListenerPill, notifListenerOk, "ON", "OFF")
         updatePill(txtKeyPill, keyOk, maskedKey, "NOT SET")
         if (keyOk) {
             txtKeyStatus.text = "Encrypted in Android Keystore ($maskedKey)."
