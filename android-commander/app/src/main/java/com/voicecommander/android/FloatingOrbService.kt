@@ -305,7 +305,12 @@ class FloatingOrbService : Service() {
             if (!isBusy && (wakeWordEnabled || continuousMode)) {
                 vibratePulse(60L)
                 activateFollowUpWindow()
-                startListening(ListenMode.ACTIVE_COMMAND)
+                // Brief settle delay so Android's ringtone audio policy finishes switching
+                mainHandler.postDelayed({
+                    if (!isDestroyedFlag && !isBusy && callController.currentCallState == "ringing") {
+                        startListening(ListenMode.ACTIVE_COMMAND)
+                    }
+                }, 280L)
             }
         } else if (state == "idle" && !isBusy && listenMode != ListenMode.WAKE_STANDBY) {
             scheduleIdleOrWakeState(initialDelayMs = 450L)
@@ -823,9 +828,19 @@ class FloatingOrbService : Service() {
         return pm.isInteractive && !km.isKeyguardLocked
     }
 
+    private fun isCallRinging(): Boolean =
+        ::callController.isInitialized && callController.currentCallState == "ringing"
+
     private fun scheduleNextAfterCommand() {
         if (isDestroyedFlag || isBusy) return
-        if (isFollowUpActive()) {
+        if (isCallRinging()) {
+            lastStatusText = "Incoming call — listening..."
+            mainHandler.postDelayed({
+                if (!isDestroyedFlag && !isBusy && isCallRinging()) {
+                    startListening(ListenMode.ACTIVE_COMMAND)
+                }
+            }, 350L)
+        } else if (isFollowUpActive()) {
             lastStatusText = "Follow-up listening..."
             updateNotification()
             mainHandler.postDelayed({
@@ -1012,6 +1027,15 @@ class FloatingOrbService : Service() {
                     } else {
                         val isQuietTimeout = error == SpeechRecognizer.ERROR_NO_MATCH ||
                             error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                        if (isCallRinging()) {
+                            val retryDelay = if (isQuietTimeout) 320L else 650L
+                            mainHandler.postDelayed({
+                                if (!isDestroyedFlag && !isBusy && isCallRinging()) {
+                                    startListening(ListenMode.ACTIVE_COMMAND)
+                                }
+                            }, retryDelay)
+                            return
+                        }
                         if (isQuietTimeout && isFollowUpActive()) {
                             scheduleNextAfterCommand()
                             return

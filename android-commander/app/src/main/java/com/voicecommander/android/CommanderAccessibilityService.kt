@@ -74,16 +74,41 @@ class CommanderAccessibilityService : AccessibilityService() {
         return focused?.text?.toString()?.trim().orEmpty()
     }
 
+    /**
+     * Collects root nodes from ALL visible interactive windows (active app + heads-up call popups
+     * + system notification banners) so incoming call popups are visible and clickable.
+     */
+    private fun collectSearchRoots(): List<AccessibilityNodeInfo> {
+        val roots = ArrayList<AccessibilityNodeInfo>()
+        try {
+            val allWindows = windows
+            if (!allWindows.isNullOrEmpty()) {
+                for (win in allWindows) {
+                    val r = win.root ?: continue
+                    // Skip our own floating orb overlay so we don't accidentally click ourselves
+                    if (r.packageName?.toString() == packageName) continue
+                    roots.add(r)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        if (roots.isEmpty()) {
+            rootInActiveWindow?.let { roots.add(it) }
+        }
+        return roots
+    }
+
     fun readScreenNodes(maxNodes: Int = 90): List<ScreenNode> {
-        val root = rootInActiveWindow ?: return emptyList()
+        val roots = collectSearchRoots()
+        if (roots.isEmpty()) return emptyList()
         val interactive = ArrayList<ScreenNode>()
         val passive = ArrayList<ScreenNode>()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
+        roots.forEach { queue.add(it) }
         val rect = Rect()
         var visited = 0
 
-        while (queue.isNotEmpty() && visited < 420 && (interactive.size < maxNodes)) {
+        while (queue.isNotEmpty() && visited < 480 && (interactive.size < maxNodes)) {
             val node = queue.removeFirst()
             visited++
             val text = node.text?.toString()?.trim().orEmpty()
@@ -131,12 +156,17 @@ class CommanderAccessibilityService : AccessibilityService() {
     }
 
     fun clickNode(query: String): Pair<Boolean, String> {
-        val root = rootInActiveWindow
-            ?: return false to "No active window available to click."
+        val roots = collectSearchRoots()
+        if (roots.isEmpty()) {
+            return false to "No active window available to click."
+        }
         val target = normalize(query)
         if (target.isEmpty()) return false to "Empty click target."
 
-        val candidates = collectAllNodes(root).filter { it.isVisibleToUser }
+        val candidates = ArrayList<AccessibilityNodeInfo>()
+        for (r in roots) {
+            candidates.addAll(collectAllNodes(r, limit = 300).filter { it.isVisibleToUser })
+        }
         var bestNode: AccessibilityNodeInfo? = null
         var bestScore = 0.0
         var bestLabel = ""
