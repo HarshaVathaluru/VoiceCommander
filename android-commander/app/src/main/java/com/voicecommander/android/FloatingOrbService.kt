@@ -146,6 +146,9 @@ class FloatingOrbService : Service() {
     private var screenOffWakeEnabled: Boolean = false
     private var confirmBeforeSend: Boolean = true
     private var followUpTimeoutSec: Int = 30
+    private var preferredLanguage: String = "auto"
+    private var llmConfig: LlmConfig = LlmConfig()
+    private var homeConfigured: Boolean = false
     private var ttsEnabled: Boolean = false
     private var ttsVoiceId: String = ""
     private var ttsPitch: Float = VoiceReplyManager.DEFAULT_PITCH
@@ -349,7 +352,7 @@ class FloatingOrbService : Service() {
     }
 
     @Suppress("DEPRECATION")
-    private fun wakeScreen(requestUnlock: Boolean = false): Pair<Boolean, String> {
+    private fun wakeScreen(requestUnlock: Boolean = false): Pair<ExecutionStatus, String> {
         return try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
@@ -376,12 +379,15 @@ class FloatingOrbService : Service() {
                 startActivity(wakeIntent)
             }
             when {
-                requestUnlock && km.isKeyguardLocked -> true to "Screen awake — please unlock with your device authentication."
-                requestUnlock -> true to "Your phone is already unlocked."
-                else -> true to "Phone screen is awake."
+                requestUnlock && km.isKeyguardLocked ->
+                    ExecutionStatus.PARTIAL_SUCCESS to "Screen awake — please unlock with your device authentication."
+                requestUnlock ->
+                    ExecutionStatus.SUCCESS to "Your phone is already unlocked."
+                else ->
+                    ExecutionStatus.SUCCESS to "Phone screen is awake."
             }
         } catch (e: Exception) {
-            false to "Could not wake screen: ${e.localizedMessage ?: "unknown error"}"
+            ExecutionStatus.FAILED to "Could not wake screen: ${e.localizedMessage ?: "unknown error"}"
         }
     }
 
@@ -403,6 +409,13 @@ class FloatingOrbService : Service() {
         screenOffWakeEnabled = prefs.getBoolean(MainActivity.KEY_SCREEN_OFF_WAKE, false)
         confirmBeforeSend = prefs.getBoolean(MainActivity.KEY_CONFIRM_SEND, true)
         followUpTimeoutSec = prefs.getInt(MainActivity.KEY_FOLLOWUP_TIMEOUT_SEC, 30).coerceIn(5, 300)
+        preferredLanguage = prefs.getString(MainActivity.KEY_LANGUAGE_TAG, "auto").orEmpty().ifBlank { "auto" }
+        homeConfigured = prefs.getString(MainActivity.KEY_HOME_ADDRESS, "").orEmpty().isNotBlank()
+        llmConfig = LlmConfig(
+            provider = prefs.getString(MainActivity.KEY_LLM_PROVIDER, "gemini").orEmpty().ifBlank { "gemini" },
+            baseUrl = prefs.getString(MainActivity.KEY_LLM_BASE_URL, "").orEmpty(),
+            modelOverride = prefs.getString(MainActivity.KEY_LLM_MODEL, "").orEmpty(),
+        )
         ttsEnabled = prefs.getBoolean(MainActivity.KEY_TTS_ENABLED, false)
         ttsVoiceId = prefs.getString(MainActivity.KEY_TTS_VOICE_NAME, "").orEmpty()
         ttsPitch = prefs.getFloat(MainActivity.KEY_TTS_PITCH, VoiceReplyManager.DEFAULT_PITCH)
@@ -411,7 +424,7 @@ class FloatingOrbService : Service() {
             .coerceIn(0.6f, 1.6f)
     }
 
-    private fun applySettingChange(setting: String, enabled: Boolean): Pair<Boolean, String> {
+    private fun applySettingChange(setting: String, enabled: Boolean): Pair<ExecutionStatus, String> {
         val prefs = getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
         return when (setting) {
             "continuous_listening", "continuous", "follow_up" -> {
@@ -424,7 +437,7 @@ class FloatingOrbService : Service() {
                 }
                 refreshMenuPills()
                 broadcastStateChanged()
-                true to if (enabled) {
+                ExecutionStatus.SUCCESS to if (enabled) {
                     "Continuous listening turned on."
                 } else {
                     "Continuous listening turned off. Wake word stays active."
@@ -436,24 +449,24 @@ class FloatingOrbService : Service() {
                 if (enabled && wakeWordEnabled) acquireWakeLockIfNeeded()
                 refreshMenuPills()
                 broadcastStateChanged()
-                true to "Wake screen on wake name turned ${if (enabled) "on" else "off"}."
+                ExecutionStatus.SUCCESS to "Wake screen on wake name turned ${if (enabled) "on" else "off"}."
             }
             "confirm_before_send", "confirm_send" -> {
                 confirmBeforeSend = enabled
                 prefs.edit().putBoolean(MainActivity.KEY_CONFIRM_SEND, enabled).apply()
                 refreshMenuPills()
                 broadcastStateChanged()
-                true to "Confirm before send turned ${if (enabled) "on" else "off"}."
+                ExecutionStatus.SUCCESS to "Confirm before send turned ${if (enabled) "on" else "off"}."
             }
             "voice_reply", "speak_back" -> {
                 ttsEnabled = enabled
                 prefs.edit().putBoolean(MainActivity.KEY_TTS_ENABLED, enabled).apply()
                 broadcastStateChanged()
-                true to "Friendly voice reply turned ${if (enabled) "on" else "off"}."
+                ExecutionStatus.SUCCESS to "Friendly voice reply turned ${if (enabled) "on" else "off"}."
             }
             "hands_free", "wake_word" -> {
                 if (enabled && wakeWord.isEmpty()) {
-                    return false to "Set a custom wake name inside Voice Commander first."
+                    return ExecutionStatus.NEEDS_CLARIFICATION to "Set a custom wake name inside Voice Commander first."
                 }
                 wakeWordEnabled = enabled
                 isWakeActive = enabled
@@ -461,9 +474,9 @@ class FloatingOrbService : Service() {
                 if (enabled) acquireWakeLockIfNeeded() else releaseWakeLock()
                 updateNotification()
                 broadcastStateChanged()
-                true to "Hands-free wake word turned ${if (enabled) "on" else "off"}."
+                ExecutionStatus.SUCCESS to "Hands-free wake word turned ${if (enabled) "on" else "off"}."
             }
-            else -> false to "Unknown setting: $setting"
+            else -> ExecutionStatus.FAILED to "Unknown setting: $setting"
         }
     }
 
@@ -1080,11 +1093,15 @@ class FloatingOrbService : Service() {
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
 
-            val localeTag = Locale.getDefault().toLanguageTag().trim()
+            val localeTag = when {
+                preferredLanguage != "auto" && preferredLanguage.isNotBlank() -> preferredLanguage
+                else -> Locale.getDefault().toLanguageTag().trim()
+            }
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 if (localeTag.isNotEmpty() && !localeTag.equals("und", ignoreCase = true)) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
                 }
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, mode == ListenMode.WAKE_STANDBY)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
@@ -1126,14 +1143,16 @@ class FloatingOrbService : Service() {
         lastCommandNorm = normCmd
         lastCommandAtMs = now
 
-        val prefs = getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
-        val apiKey = prefs.getString(MainActivity.KEY_GEMINI_API, "").orEmpty().trim()
+        val apiKey = SecureKeyStore.loadApiKey(this)
         if (apiKey.isEmpty()) {
-            lastStatusText = "Gemini API key missing"
-            showToast("Open Voice Commander and save your Gemini API key first.")
+            lastStatusText = "API key missing"
+            showToast("Open Voice Commander and save your encrypted API key first.")
             scheduleIdleOrWakeState(800L)
             return
         }
+
+        loadSettings()
+        ConversationMemory.record(this, role = "user", text = command, languageTag = preferredLanguage.takeIf { it != "auto" }.orEmpty())
 
         cancelWatchdog()
         cancelPendingWakeRestart()
@@ -1153,52 +1172,65 @@ class FloatingOrbService : Service() {
 
                     val plan = planner.plan(
                         apiKey = apiKey,
+                        config = llmConfig,
                         command = command,
                         installedApps = appLauncher.listInstalledApps(),
                         activePackage = a11y?.getActivePackage().orEmpty(),
                         screenNodes = a11y?.readScreenNodes().orEmpty(),
                         deviceSummary = deviceStatus.getSummary(),
-                        callState = callController.currentCallState,
+                        callStateSummary = callController.getDetailedStateSummary(),
                         audioSummary = audioEnv.toSummary(),
                         screenLocked = km?.isKeyguardLocked == true,
                         settingsSummary = settingsSummary,
+                        memorySummary = ConversationMemory.formatForPrompt(this@FloatingOrbService),
+                        preferredLanguage = preferredLanguage,
+                        homeConfigured = homeConfigured,
                         friendlyVoiceReply = ttsEnabled,
                     )
 
                     if (!plan.ok) {
-                        return@withTimeoutOrNull plan.message to false
+                        return@withTimeoutOrNull Triple(plan.message, ExecutionStatus.FAILED, plan.replyLang)
                     }
 
                     val result = executor.execute(
                         steps = plan.steps,
                         confirmBeforeSend = confirmBeforeSend,
+                        callController = callController,
                         onSettingChange = { setting, enabled -> applySettingChange(setting, enabled) },
-                        onCallAction = { op ->
-                            when (op) {
-                                "answer", "accept", "pick_up" -> callController.answerRingingCall()
-                                "reject", "decline", "end" -> callController.rejectRingingCall()
-                                else -> false to "Unknown call action: $op"
-                            }
-                        },
                         onWakeOrUnlock = { requestUnlock -> wakeScreen(requestUnlock) },
                     ) { _, prompt ->
                         confirmViaOverlayDialog(prompt)
                     }
 
-                    val summary = if (ttsEnabled && plan.message.isNotBlank() && result.ok) {
-                        plan.message
-                    } else {
-                        result.summary.ifBlank { plan.message }
+                    val onlyConversational = plan.steps.all { it.action == "respond" || it.action == "ask_user" }
+                    val summary = when {
+                        result.status == ExecutionStatus.SUCCESS && onlyConversational && plan.message.isNotBlank() ->
+                            plan.message
+                        result.status == ExecutionStatus.SUCCESS && ttsEnabled && plan.message.isNotBlank() ->
+                            plan.message
+                        else ->
+                            result.summary.ifBlank { plan.message }
                     }
-                    summary to result.ok
+                    Triple(summary, result.status, plan.replyLang)
                 }
 
                 val summary = outcome?.first ?: "Command timed out — please try again."
-                lastStatusText = summary
+                val status = outcome?.second ?: ExecutionStatus.FAILED
+                val replyLang = outcome?.third.orEmpty()
+
+                ConversationMemory.record(
+                    this@FloatingOrbService,
+                    role = "assistant",
+                    text = summary,
+                    status = status.name,
+                    languageTag = replyLang,
+                )
+
+                lastStatusText = "[${status.name}] $summary"
                 showToast(summary)
                 if (ttsEnabled && summary.isNotBlank()) {
                     shouldWaitForSpeech = true
-                    voiceReply.speak(summary, ttsVoiceId, ttsPitch, ttsRate) {
+                    voiceReply.speak(summary, ttsVoiceId, ttsPitch, ttsRate, languageTag = replyLang) {
                         isBusy = false
                         scheduleNextAfterCommand()
                     }
@@ -1412,7 +1444,7 @@ class FloatingOrbService : Service() {
 
     private fun normalizeTokens(input: String): List<String> =
         input.lowercase(Locale.ROOT)
-            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
             .trim()
             .split(Regex("\\s+"))
             .filter { it.isNotEmpty() }

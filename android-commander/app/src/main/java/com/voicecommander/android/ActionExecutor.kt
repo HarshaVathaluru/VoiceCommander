@@ -13,22 +13,38 @@ import android.view.KeyEvent
 import kotlinx.coroutines.delay
 import java.util.Locale
 
+enum class ExecutionStatus {
+    PENDING,
+    IN_PROGRESS,
+    SUCCESS,
+    PARTIAL_SUCCESS,
+    FAILED,
+    PERMISSION_REQUIRED,
+    NEEDS_CLARIFICATION,
+}
+
 data class ExecutionResult(
-    val ok: Boolean,
+    val status: ExecutionStatus,
     val summary: String,
     val logs: List<String>,
-)
+) {
+    val ok: Boolean
+        get() = status == ExecutionStatus.SUCCESS
+}
 
 /**
- * Executes allowlisted Gemini action plans sequentially with safety confirmation gates,
- * foreground/media verification, call control, live setting toggles, and official unlock flow.
- * Zero hardcoded app package names.
+ * Executes allowlisted multi-step action plans with strict 7-state verification tracking,
+ * safety confirmation gates, real contact calling, verified in-call controls, verified
+ * clipboard writes, media verification, and zero hardcoded app package names.
  */
 class ActionExecutor(
     private val context: Context,
     private val appLauncher: AppLauncher,
     private val deviceStatus: DeviceStatusProvider,
 ) {
+
+    private val contactFinder = ContactFinder(context)
+    private val clipboardHelper = ClipboardHelper(context)
 
     companion object {
         private val DESTRUCTIVE_PATTERN = Regex(
@@ -40,7 +56,7 @@ class ActionExecutor(
             RegexOption.IGNORE_CASE,
         )
         private val SAFE_URL_PATTERN = Regex(
-            "^(https?://|tel:|sms:|mailto:|geo:)",
+            "^(https?://|tel:|sms:|mailto:|geo:|google\\.navigation:)",
             RegexOption.IGNORE_CASE,
         )
     }
@@ -48,17 +64,22 @@ class ActionExecutor(
     suspend fun execute(
         steps: List<ActionStep>,
         confirmBeforeSend: Boolean = true,
-        onSettingChange: ((setting: String, enabled: Boolean) -> Pair<Boolean, String>)? = null,
-        onCallAction: ((action: String) -> Pair<Boolean, String>)? = null,
-        onWakeOrUnlock: ((requestUnlock: Boolean) -> Pair<Boolean, String>)? = null,
+        callController: CallController? = null,
+        onSettingChange: ((setting: String, enabled: Boolean) -> Pair<ExecutionStatus, String>)? = null,
+        onWakeOrUnlock: ((requestUnlock: Boolean) -> Pair<ExecutionStatus, String>)? = null,
         onConfirm: suspend (ActionStep, String) -> Boolean,
     ): ExecutionResult {
         if (steps.isEmpty()) {
-            return ExecutionResult(ok = true, summary = "No actions required.", logs = emptyList())
+            return ExecutionResult(
+                status = ExecutionStatus.SUCCESS,
+                summary = "No actions required.",
+                logs = emptyList(),
+            )
         }
 
         val logs = ArrayList<String>()
-        var allOk = true
+        var succeededCount = 0
+        var lastStatus = ExecutionStatus.PENDING
 
         for ((index, step) in steps.withIndex()) {
             val isSendAction = isSendStep(step)
@@ -66,13 +87,19 @@ class ActionExecutor(
             val sensitive = isDestructive ||
                 (isSendAction && confirmBeforeSend) ||
                 (step.requiresConfirmation && (!isSendAction || confirmBeforeSend))
+
             if (sensitive) {
                 val desc = step.reason.ifBlank { describeStep(step) }
                 val approved = onConfirm(step, desc)
                 if (!approved) {
                     logs.add("Cancelled: $desc")
+                    val finalStatus = if (succeededCount > 0) {
+                        ExecutionStatus.PARTIAL_SUCCESS
+                    } else {
+                        ExecutionStatus.FAILED
+                    }
                     return ExecutionResult(
-                        ok = false,
+                        status = finalStatus,
                         summary = "Cancelled before \"$desc\".",
                         logs = logs,
                     )
@@ -80,27 +107,26 @@ class ActionExecutor(
             }
 
             val a11y = CommanderAccessibilityService.instance
-            val (ok, msg) = when (step.action) {
+            val (stepStatus, msg) = when (step.action) {
                 "launch_app" -> executeAndVerifyLaunch(step.target.ifBlank { step.text }, a11y)
                 "play_media" -> executeAndVerifyPlayMedia(
                     query = step.text.ifBlank { step.target },
                     preferredApp = if (step.text.isNotBlank()) step.target else "",
+                    a11y = a11y,
                 )
                 "media_control" -> executeMediaControl(step.target.ifBlank { step.text })
+                "call_contact" -> executeCallContact(step.target.ifBlank { step.text }, callController)
+                "call_action" -> executeCallAction(step.target.ifBlank { step.text }, callController)
+                "volume_control" -> executeVolumeControl(step.direction.ifBlank { step.target }, callController)
+                "copy_text" -> executeCopyText(step, a11y)
+                "get_memory" -> executeGetMemory(step.target)
+                "navigate" -> executeNavigation(step.target.ifBlank { step.text })
                 "set_setting" -> {
                     val key = step.setting.ifBlank { step.target }.lowercase(Locale.ROOT).trim()
                     if (onSettingChange != null) {
                         onSettingChange(key, step.enabled)
                     } else {
-                        false to "Setting changes are unavailable right now."
-                    }
-                }
-                "call_action" -> {
-                    val op = step.target.ifBlank { step.text }.lowercase(Locale.ROOT).trim()
-                    if (onCallAction != null) {
-                        onCallAction(op)
-                    } else {
-                        false to "Phone call control is unavailable right now."
+                        ExecutionStatus.FAILED to "Setting changes are unavailable right now."
                     }
                 }
                 "wake_or_unlock" -> {
@@ -113,88 +139,102 @@ class ActionExecutor(
                 }
                 "click" -> {
                     if (a11y == null) {
-                        false to "Enable Accessibility Control to tap inside open apps."
+                        ExecutionStatus.PERMISSION_REQUIRED to "Enable Accessibility Control to tap inside open apps."
                     } else {
-                        a11y.clickNode(step.target.ifBlank { step.text })
+                        val (ok, m) = a11y.clickNode(step.target.ifBlank { step.text })
+                        (if (ok) ExecutionStatus.SUCCESS else ExecutionStatus.FAILED) to m
                     }
                 }
                 "type_text" -> {
                     if (a11y == null) {
-                        false to "Enable Accessibility Control to type inside open apps."
+                        ExecutionStatus.PERMISSION_REQUIRED to "Enable Accessibility Control to type inside open apps."
                     } else {
-                        a11y.typeIntoNode(step.target, step.text, step.pressEnter)
+                        val (ok, m) = a11y.typeIntoNode(step.target, step.text, step.pressEnter)
+                        (if (ok) ExecutionStatus.SUCCESS else ExecutionStatus.FAILED) to m
                     }
                 }
                 "scroll" -> {
                     if (a11y == null) {
-                        false to "Enable Accessibility Control to scroll inside open apps."
+                        ExecutionStatus.PERMISSION_REQUIRED to "Enable Accessibility Control to scroll inside open apps."
                     } else {
-                        a11y.scroll(step.direction.ifBlank { "down" })
+                        val (ok, m) = a11y.scroll(step.direction.ifBlank { "down" })
+                        (if (ok) ExecutionStatus.SUCCESS else ExecutionStatus.FAILED) to m
                     }
                 }
                 "global_action" -> {
                     if (a11y == null) {
-                        false to "Enable Accessibility Control for system navigation actions."
+                        ExecutionStatus.PERMISSION_REQUIRED to "Enable Accessibility Control for system navigation actions."
                     } else {
-                        a11y.runGlobalAction(step.target.ifBlank { step.text })
+                        val (ok, m) = a11y.runGlobalAction(step.target.ifBlank { step.text })
+                        (if (ok) ExecutionStatus.SUCCESS else ExecutionStatus.FAILED) to m
                     }
                 }
                 "open_url" -> openSafeUrl(step.url.ifBlank { step.target })
-                "device_info" -> true to deviceStatus.getSummary()
+                "device_info" -> ExecutionStatus.SUCCESS to deviceStatus.getSummary()
                 "wait" -> {
                     delay(step.waitMs.coerceIn(200L, 5000L))
-                    true to "Waited ${step.waitMs}ms."
+                    ExecutionStatus.SUCCESS to "Waited ${step.waitMs}ms."
                 }
-                "respond", "ask_user" -> true to step.text.ifBlank { step.target.ifBlank { "Done." } }
-                else -> false to "Skipped unsupported action: ${step.action}"
+                "respond" -> ExecutionStatus.SUCCESS to step.text.ifBlank { step.target.ifBlank { "Done." } }
+                "ask_user" -> ExecutionStatus.NEEDS_CLARIFICATION to step.text.ifBlank { step.target.ifBlank { "Could you clarify?" } }
+                else -> ExecutionStatus.FAILED to "Unsupported action: ${step.action}"
             }
 
             logs.add(msg)
-            if (!ok) {
-                allOk = false
-                break
+            lastStatus = stepStatus
+
+            if (stepStatus == ExecutionStatus.SUCCESS) {
+                succeededCount++
+            } else {
+                val finalStatus = if (succeededCount > 0 && stepStatus == ExecutionStatus.FAILED) {
+                    ExecutionStatus.PARTIAL_SUCCESS
+                } else {
+                    stepStatus
+                }
+                return ExecutionResult(
+                    status = finalStatus,
+                    summary = msg,
+                    logs = logs,
+                )
             }
 
-            if (step.action == "click" && index < steps.lastIndex) {
+            if ((step.action == "click" || step.action == "type_text") && index < steps.lastIndex) {
                 delay(280L)
             }
         }
 
         return ExecutionResult(
-            ok = allOk,
+            status = if (succeededCount == steps.size) ExecutionStatus.SUCCESS else lastStatus,
             summary = logs.lastOrNull().orEmpty().ifBlank { "Done." },
             logs = logs,
         )
     }
 
-    /**
-     * Launches an installed app AND genuinely verifies whether it became the active foreground window.
-     */
     private suspend fun executeAndVerifyLaunch(
         query: String,
         a11y: CommanderAccessibilityService?,
-    ): Pair<Boolean, String> {
+    ): Pair<ExecutionStatus, String> {
         val result = appLauncher.launchApp(query)
         if (!result.success) {
-            return false to result.message
+            return ExecutionStatus.FAILED to result.message
         }
-        val pkg = result.packageName ?: return true to result.message
+        val pkg = result.packageName ?: return ExecutionStatus.SUCCESS to result.message
 
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         if (pm?.isInteractive == false || km?.isKeyguardLocked == true) {
-            return false to "Launch requested for $query, but your phone is locked. Unlock it to open the app."
+            return ExecutionStatus.PARTIAL_SUCCESS to "Launch requested for $query, but your phone is locked. Unlock it to see the app."
         }
 
         if (a11y == null) {
-            return true to "${result.message} (Enable Accessibility for foreground verification.)"
+            return ExecutionStatus.PARTIAL_SUCCESS to "${result.message} Enable Accessibility Control to verify foreground state."
         }
 
         val verified = verifyPackageInForeground(pkg, timeoutMs = 4500L)
         return if (verified) {
-            true to result.message
+            ExecutionStatus.SUCCESS to result.message
         } else {
-            false to "Triggered launch for $query, but it did not come to the foreground."
+            ExecutionStatus.FAILED to "Triggered launch for $query, but it did not come to the foreground."
         }
     }
 
@@ -211,18 +251,15 @@ class ActionExecutor(
         return false
     }
 
-    /**
-     * Uses Android's official MEDIA_PLAY_FROM_SEARCH intent (no hardcoded app packages)
-     * and verifies real audio playback using AudioManager.isMusicActive.
-     */
     private suspend fun executeAndVerifyPlayMedia(
         query: String,
         preferredApp: String,
-    ): Pair<Boolean, String> {
+        a11y: CommanderAccessibilityService?,
+    ): Pair<ExecutionStatus, String> {
         val cleanQuery = query.trim()
         val matchedApp = if (preferredApp.isNotBlank()) appLauncher.findBestMatch(preferredApp) else null
         if (preferredApp.isNotBlank() && matchedApp == null) {
-            return false to "No installed media app matched \"$preferredApp\"."
+            return ExecutionStatus.FAILED to "No installed media app matched \"$preferredApp\"."
         }
 
         val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
@@ -240,7 +277,6 @@ class ActionExecutor(
                 context.startActivity(intent)
                 true
             } else if (matchedApp != null) {
-                // Fallback: open the matched app directly if it doesn't register MEDIA_PLAY_FROM_SEARCH
                 appLauncher.launchApp(matchedApp.label).success
             } else {
                 false
@@ -250,25 +286,31 @@ class ActionExecutor(
         }
 
         if (!launched) {
-            return false to if (preferredApp.isNotBlank()) {
+            return ExecutionStatus.FAILED to if (preferredApp.isNotBlank()) {
                 "$preferredApp could not start playback for \"$cleanQuery\"."
             } else {
                 "No installed media player handled \"$cleanQuery\"."
             }
         }
 
+        if (matchedApp != null && a11y != null) {
+            verifyPackageInForeground(matchedApp.packageName, timeoutMs = 2800L)
+        }
+
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         if (waitForMusicActive(am, timeoutMs = 3500L)) {
-            return true to "Now playing${if (cleanQuery.isNotEmpty()) " \"$cleanQuery\"" else ""}${if (matchedApp != null) " in ${matchedApp.label}" else ""}."
+            return ExecutionStatus.SUCCESS to
+                "Now playing${if (cleanQuery.isNotEmpty()) " \"$cleanQuery\"" else ""}${if (matchedApp != null) " in ${matchedApp.label}" else ""}."
         }
 
-        // Send a single official MEDIA_PLAY key event in case the player opened paused
         dispatchMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY)
-        if (waitForMusicActive(am, timeoutMs = 2000L)) {
-            return true to "Started playback${if (cleanQuery.isNotEmpty()) " for \"$cleanQuery\"" else ""}."
+        if (waitForMusicActive(am, timeoutMs = 2200L)) {
+            return ExecutionStatus.SUCCESS to
+                "Started playback${if (cleanQuery.isNotEmpty()) " for \"$cleanQuery\"" else ""}${if (matchedApp != null) " in ${matchedApp.label}" else ""}."
         }
 
-        return false to "Opened ${matchedApp?.label ?: "media player"}, but playback has not started yet."
+        return ExecutionStatus.PARTIAL_SUCCESS to
+            "Opened ${matchedApp?.label ?: "media player"} for \"$cleanQuery\", but audio playback has not started yet."
     }
 
     private suspend fun waitForMusicActive(am: AudioManager?, timeoutMs: Long): Boolean {
@@ -281,9 +323,9 @@ class ActionExecutor(
         return false
     }
 
-    private fun executeMediaControl(command: String): Pair<Boolean, String> {
+    private fun executeMediaControl(command: String): Pair<ExecutionStatus, String> {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            ?: return false to "Audio manager unavailable."
+            ?: return ExecutionStatus.FAILED to "Audio manager unavailable."
         val keyCode = when (command.lowercase(Locale.ROOT).trim()) {
             "play", "resume" -> KeyEvent.KEYCODE_MEDIA_PLAY
             "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
@@ -291,14 +333,167 @@ class ActionExecutor(
             "next", "skip" -> KeyEvent.KEYCODE_MEDIA_NEXT
             "previous", "prev", "back" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
             "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
-            else -> return false to "Unsupported media control: $command"
+            else -> return ExecutionStatus.NEEDS_CLARIFICATION to "Unsupported media control: $command"
         }
         val ok = dispatchMediaKey(am, keyCode)
         return if (ok) {
-            true to "Sent media command: $command."
+            ExecutionStatus.SUCCESS to "Sent media command: $command."
         } else {
-            false to "Failed to send media command: $command."
+            ExecutionStatus.FAILED to "Failed to send media command: $command."
         }
+    }
+
+    private suspend fun executeCallContact(
+        query: String,
+        callController: CallController?,
+    ): Pair<ExecutionStatus, String> {
+        return when (val lookup = contactFinder.findContact(query)) {
+            is ContactLookupResult.PermissionNeeded -> ExecutionStatus.PERMISSION_REQUIRED to lookup.message
+            is ContactLookupResult.Missing -> ExecutionStatus.NEEDS_CLARIFICATION to lookup.message
+            is ContactLookupResult.Multiple -> {
+                val names = lookup.matches.joinToString(", ") { "${it.name} (${it.number})" }
+                ExecutionStatus.NEEDS_CLARIFICATION to "Multiple contacts matched \"$query\": $names. Which one should I call?"
+            }
+            is ContactLookupResult.Single -> {
+                val (status, msg) = contactFinder.placeCall(lookup.match)
+                if (status != ExecutionStatus.IN_PROGRESS) {
+                    return status to msg
+                }
+                if (callController == null || !callController.hasReadPhoneStatePermission()) {
+                    return ExecutionStatus.PARTIAL_SUCCESS to "Call initiated for ${lookup.match.name} (grant Phone State permission to verify)."
+                }
+                val started = verifyCallState(callController, expected = setOf("in_call"), timeoutMs = 3500L)
+                if (started) {
+                    ExecutionStatus.SUCCESS to "Calling ${lookup.match.name}."
+                } else {
+                    ExecutionStatus.PARTIAL_SUCCESS to "Call requested for ${lookup.match.name}, waiting for carrier connection."
+                }
+            }
+        }
+    }
+
+    private suspend fun executeCallAction(
+        opRaw: String,
+        callController: CallController?,
+    ): Pair<ExecutionStatus, String> {
+        val cc = callController ?: return ExecutionStatus.FAILED to "Phone call controller is unavailable."
+        return when (opRaw.lowercase(Locale.ROOT).trim()) {
+            "answer", "accept", "pick_up", "pickup" -> {
+                val (status, msg) = cc.answerRingingCall()
+                if (status != ExecutionStatus.IN_PROGRESS) return status to msg
+                if (verifyCallState(cc, setOf("in_call"), timeoutMs = 3000L)) {
+                    ExecutionStatus.SUCCESS to "Call answered."
+                } else {
+                    ExecutionStatus.PARTIAL_SUCCESS to msg
+                }
+            }
+            "reject", "decline", "end", "hang_up", "hangup" -> {
+                val (status, msg) = cc.endOrRejectCall()
+                if (status != ExecutionStatus.IN_PROGRESS) return status to msg
+                if (verifyCallState(cc, setOf("idle"), timeoutMs = 3000L)) {
+                    ExecutionStatus.SUCCESS to "Call ended."
+                } else {
+                    ExecutionStatus.PARTIAL_SUCCESS to msg
+                }
+            }
+            "speaker_on" -> cc.setSpeaker(true)
+            "speaker_off" -> cc.setSpeaker(false)
+            "mute" -> cc.setMicMute(true)
+            "unmute" -> cc.setMicMute(false)
+            "hold" -> cc.unsupportedDialerAction("Holding a call")
+            "resume" -> cc.unsupportedDialerAction("Resuming a held call")
+            "conference", "merge", "add_caller" -> cc.unsupportedDialerAction("Adding callers / creating a conference call")
+            else -> ExecutionStatus.NEEDS_CLARIFICATION to "Unsupported call action: $opRaw"
+        }
+    }
+
+    private suspend fun verifyCallState(
+        cc: CallController,
+        expected: Set<String>,
+        timeoutMs: Long,
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (cc.currentCallState in expected) return true
+            delay(180L)
+        }
+        return false
+    }
+
+    private fun executeVolumeControl(
+        direction: String,
+        callController: CallController?,
+    ): Pair<ExecutionStatus, String> {
+        val cc = callController ?: CallController(context) { _, _ -> }
+        return cc.adjustVolume(direction, targetCallStream = cc.isInActiveCall())
+    }
+
+    private fun executeCopyText(
+        step: ActionStep,
+        a11y: CommanderAccessibilityService?,
+    ): Pair<ExecutionStatus, String> {
+        val source = step.target.lowercase(Locale.ROOT).trim()
+        val textToCopy = when {
+            step.text.isNotBlank() && source != "previous_response" && source != "previous_user" && source != "selected_text" ->
+                step.text
+            source == "previous_response" || source == "last_response" || source == "assistant" ->
+                ConversationMemory.getLastByRole(context, "assistant")?.text.orEmpty()
+            source == "previous_user" || source == "last_user" || source == "user" ->
+                ConversationMemory.getLastByRole(context, "user")?.text.orEmpty()
+            source == "selected_text" || source == "selection" || source == "screen" ->
+                a11y?.getSelectedOrFocusedText().orEmpty()
+            else -> {
+                // Try explicit text, then selected text, then last assistant reply
+                step.text.ifBlank {
+                    a11y?.getSelectedOrFocusedText().orEmpty()
+                        .ifBlank { ConversationMemory.getLastByRole(context, "assistant")?.text.orEmpty() }
+                }
+            }
+        }
+        return clipboardHelper.copyAndVerify(textToCopy)
+    }
+
+    private fun executeGetMemory(roleFilter: String): Pair<ExecutionStatus, String> {
+        val recent = ConversationMemory.getRecentTurns(context)
+        if (recent.isEmpty()) {
+            return ExecutionStatus.SUCCESS to "I don't have any messages in my recent ${ConversationMemory.getRetentionSec(context)}-second memory."
+        }
+        val target = when (roleFilter.lowercase(Locale.ROOT).trim()) {
+            "user", "previous_user" -> recent.lastOrNull { it.role == "user" }
+            "assistant", "previous_response" -> recent.lastOrNull { it.role == "assistant" }
+            else -> recent.lastOrNull { it.role == "user" } ?: recent.lastOrNull()
+        }
+        return if (target != null) {
+            ExecutionStatus.SUCCESS to "Previously (${target.role}): \"${target.text}\""
+        } else {
+            ExecutionStatus.SUCCESS to "No matching message found in recent memory."
+        }
+    }
+
+    private fun executeNavigation(destinationRaw: String): Pair<ExecutionStatus, String> {
+        val prefs = context.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
+        val homeAddress = prefs.getString(MainActivity.KEY_HOME_ADDRESS, "").orEmpty().trim()
+        val dest = when (destinationRaw.lowercase(Locale.ROOT).trim()) {
+            "home", "my home" -> {
+                if (homeAddress.isEmpty()) {
+                    return ExecutionStatus.NEEDS_CLARIFICATION to
+                        "Your home address is not saved yet. Save it in Voice Commander Settings so I can navigate there."
+                }
+                homeAddress
+            }
+            else -> destinationRaw.trim()
+        }
+        if (dest.isEmpty()) {
+            return ExecutionStatus.NEEDS_CLARIFICATION to "Where would you like to navigate?"
+        }
+        return openSafeUrl("google.navigation:q=${Uri.encode(dest)}")
+            .let { (status, msg) ->
+                if (status == ExecutionStatus.SUCCESS) {
+                    status to "Started navigation to $dest."
+                } else {
+                    openSafeUrl("https://www.google.com/maps/dir/?api=1&destination=${Uri.encode(dest)}")
+                }
+            }
     }
 
     private fun dispatchMediaKey(am: AudioManager?, keyCode: Int): Boolean {
@@ -313,7 +508,7 @@ class ActionExecutor(
         }
     }
 
-    private fun wakeOrUnlockFallback(requestUnlock: Boolean): Pair<Boolean, String> {
+    private fun wakeOrUnlockFallback(requestUnlock: Boolean): Pair<ExecutionStatus, String> {
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         val intent = Intent(context, WakeActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -322,19 +517,19 @@ class ActionExecutor(
         return try {
             context.startActivity(intent)
             if (km?.isKeyguardLocked == true && requestUnlock) {
-                true to "Screen awake — please complete Android unlock."
+                ExecutionStatus.PARTIAL_SUCCESS to "Screen awake — please complete Android unlock."
             } else {
-                true to "Phone screen is awake."
+                ExecutionStatus.SUCCESS to "Phone screen is awake."
             }
         } catch (e: Exception) {
-            false to "Could not wake screen: ${e.localizedMessage ?: "unknown error"}"
+            ExecutionStatus.FAILED to "Could not wake screen: ${e.localizedMessage ?: "unknown error"}"
         }
     }
 
-    private fun openSafeUrl(rawUrl: String): Pair<Boolean, String> {
+    private fun openSafeUrl(rawUrl: String): Pair<ExecutionStatus, String> {
         val url = rawUrl.trim()
         if (!SAFE_URL_PATTERN.containsMatchIn(url)) {
-            return false to "Blocked unsafe URL scheme."
+            return ExecutionStatus.FAILED to "Blocked unsafe URL scheme."
         }
         return try {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
@@ -342,12 +537,12 @@ class ActionExecutor(
             }
             val resolved = intent.resolveActivity(context.packageManager)
             if (resolved == null) {
-                return false to "No app available to open $url"
+                return ExecutionStatus.FAILED to "No app available to open $url"
             }
             context.startActivity(intent)
-            true to "Opened $url"
+            ExecutionStatus.SUCCESS to "Opened $url"
         } catch (e: Exception) {
-            false to "Could not open URL: ${e.localizedMessage ?: "unknown error"}"
+            ExecutionStatus.FAILED to "Could not open URL: ${e.localizedMessage ?: "unknown error"}"
         }
     }
 
@@ -379,8 +574,11 @@ class ActionExecutor(
         "launch_app" -> "Open \"${step.target}\""
         "play_media" -> "Play \"${step.text.ifBlank { step.target }}\""
         "media_control" -> "Media \"${step.target}\""
+        "call_contact" -> "Call \"${step.target}\""
+        "call_action" -> "Call action \"${step.target}\""
+        "volume_control" -> "Volume ${step.direction}"
+        "copy_text" -> "Copy ${step.target.ifBlank { "text" }}"
         "set_setting" -> "Set ${step.setting} to ${if (step.enabled) "ON" else "OFF"}"
-        "call_action" -> "${step.target} incoming call"
         "open_url" -> "Open \"${step.url}\""
         else -> "${step.action} ${step.target}".trim()
     }

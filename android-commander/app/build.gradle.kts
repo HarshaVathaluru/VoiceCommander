@@ -11,8 +11,8 @@ android {
         applicationId = "com.voicecommander.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "2.0.0"
+        versionCode = 8
+        versionName = "3.0.0"
     }
 
     buildTypes {

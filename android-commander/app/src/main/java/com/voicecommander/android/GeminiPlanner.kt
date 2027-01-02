@@ -28,15 +28,24 @@ data class ActionStep(
 data class PlanResult(
     val ok: Boolean,
     val message: String,
+    val replyLang: String = "",
     val steps: List<ActionStep> = emptyList(),
     val error: String? = null,
 )
 
+data class LlmConfig(
+    val provider: String = "gemini", // "gemini" | "openai_compatible"
+    val baseUrl: String = "",
+    val modelOverride: String = "",
+)
+
 /**
- * AI-first dynamic planner powered by Gemini.
- * Dynamically discovers available models via `/v1beta/models` (zero hardcoded model IDs)
- * and receives real installed apps, live Accessibility nodes, call state, audio route,
- * screen-lock state, and current assistant settings.
+ * Provider-agnostic AI-first dynamic planner.
+ * Supports:
+ *  - "gemini": dynamically discovers models via `/v1beta/models` (zero hardcoded model IDs).
+ *  - "openai_compatible": works with any configured OpenAI-compatible chat-completions endpoint.
+ * Never logs API keys or puts them in URLs. Fully supports multilingual intent understanding
+ * (including native Telugu script, Romanized Telugu transliteration, and mixed-language speech).
  */
 class GeminiPlanner {
 
@@ -45,8 +54,13 @@ class GeminiPlanner {
             "launch_app",
             "play_media",
             "media_control",
-            "set_setting",
+            "call_contact",
             "call_action",
+            "volume_control",
+            "copy_text",
+            "get_memory",
+            "navigate",
+            "set_setting",
             "wake_or_unlock",
             "click",
             "type_text",
@@ -69,17 +83,19 @@ class GeminiPlanner {
         private var cachedModelsTimeMs: Long = 0L
 
         private const val SYSTEM_PROMPT = """
-You are AI Voice Commander running natively on an Android phone with real PackageManager, AccessibilityService, TelecomManager, and MediaSession control.
-Given the user command, genuinely installed apps, active foreground package, visible Accessibility screen nodes, real device status, call state, audio route, screen-lock state, and current listening settings, return ONLY valid JSON matching this schema (no markdown fences):
+You are an intelligent multilingual AI Voice Assistant running natively on an Android phone with real PackageManager, Contacts, Clipboard, AccessibilityService, TelecomManager, AudioManager, and MediaSession control.
+
+Given the user command, rolling 50-second conversation memory, genuinely installed apps, active foreground package, visible screen controls (Accessibility nodes), real device status, detailed call/audio state, screen-lock state, home address availability, and current settings, return ONLY valid JSON matching this schema (no markdown fences):
 {
-  "message": "concise 1-sentence action summary or direct answer",
+  "message": "natural 1-2 sentence response in the SAME language the user spoke (complete sentences, never robotic translation)",
+  "reply_lang": "BCP-47 language tag matching the user's spoken language (e.g. te-IN, en-IN, en-US, hi-IN)",
   "steps": [
     {
-      "action": "launch_app|play_media|media_control|set_setting|call_action|wake_or_unlock|click|type_text|scroll|global_action|open_url|device_info|wait|respond|ask_user",
-      "target": "exact installed app name, visible UI label/viewId, media_control op (play|pause|play_pause|next|previous|stop), call_action (answer|reject), or wake_or_unlock (wake|unlock)",
-      "text": "text to type (for type_text), media search query (for play_media), or message (for respond/ask_user)",
-      "url": "safe https://, http://, tel:, sms:, mailto:, or geo: URL (only for open_url)",
-      "direction": "up|down|left|right (only for scroll)",
+      "action": "launch_app|play_media|media_control|call_contact|call_action|volume_control|copy_text|get_memory|navigate|set_setting|wake_or_unlock|click|type_text|scroll|global_action|open_url|device_info|wait|respond|ask_user",
+      "target": "exact installed app label, contact name, copy source (previous_response|previous_user|selected_text), navigation destination (or 'home'), call_action (answer|reject|end|speaker_on|speaker_off|mute|unmute|hold|resume|conference|add_caller), media_control (play|pause|play_pause|next|previous|stop), wake_or_unlock (wake|unlock), or visible UI label/viewId",
+      "text": "text to type/copy, media search query (for play_media), or message (for respond/ask_user)",
+      "url": "safe https://, http://, tel:, sms:, mailto:, geo:, or google.navigation: URL (only for open_url)",
+      "direction": "up|down|left|right (scroll) or up|down|max (volume_control)",
       "setting": "continuous_listening|screen_off_wake|confirm_before_send|voice_reply|hands_free (only for set_setting)",
       "enabled": true,
       "press_enter": false,
@@ -90,40 +106,85 @@ Given the user command, genuinely installed apps, active foreground package, vis
   ]
 }
 
-Rules:
-- Fix STT spelling/phonetic errors naturally before planning.
-- To open any installed app, emit "launch_app" with "target" matching the real label from installed_apps. NEVER fabricate an app that isn't installed.
-- To play a song/music/artist/video, emit "play_media" with "text" set to the search query and optional "target" set to the installed app name if the user asked for a specific app. For pause/resume/next/previous/stop, emit "media_control".
-- To turn ON/OFF continuous listening, wake-screen-on-wake-word, confirm-before-send, friendly voice replies, or hands-free wake word, emit "set_setting" with "setting" and boolean "enabled". Disabling "continuous_listening" must NOT disable "hands_free".
-- When call_state is "ringing" and the user asks to answer/pick up or reject/decline, emit "call_action" with target "answer" or "reject".
-- When the user asks to wake the phone, turn on the screen, or unlock the phone, emit "wake_or_unlock" with target "wake" or "unlock" (NEVER ask for, accept, store, or try to enter a PIN/password).
-- To control the currently open app (tap buttons, search, type, scroll, skip), emit "click", "type_text", or "scroll" grounded in the provided screen_nodes.
-- When sending a message or submitting a form, emit "type_text" followed by an explicit "click" step targeting the real visible submit/send button label or viewId from screen_nodes.
-- For global navigation use "global_action" with target one of: back, home, recents, notifications, quick_settings, lock.
-- For battery, RAM, or storage questions, emit "device_info" or quote ONLY the real values from device_status.
-- Set "requires_confirmation": true for destructive, financial, or irreversible actions (send message/email, delete, pay, purchase, checkout, transfer, uninstall, lock, reset).
-- Return at most 6 steps. Keep responses concise and action-focused.
+CRITICAL RULES:
+1. MULTILINGUAL & TELUGU UNDERSTANDING:
+   - Understand native scripts (such as Telugu script), Romanized transliteration (Telugu written in English letters), mixed-language speech, and regional conversational phrasing directly by INTENT — do NOT rely on literal keyword translation.
+   - Automatically detect the user's language and reply in THAT same language in natural, complete sentences. Set "reply_lang" accurately.
+   - If the user configures a specific preferred language, honor it when ambiguous.
+2. CONVERSATION MEMORY & CONTEXT:
+   - Resolve references like "that", "previous one", "do it again", "copy that", "play the same song", "put it on speaker", or "what did I say before?" using the recent conversation memory.
+   - For questions asking what the user said earlier, use "get_memory" or quote the real turn from memory — never invent messages.
+3. MULTI-STEP EXECUTION:
+   - When asked to open an app AND play media (e.g. open a music/video app and play a song/category), emit "play_media" with "target" = exact installed app label and "text" = search query (do NOT stop at only "launch_app"!).
+   - When asked to call a contact by name, emit "call_contact" with "target" = contact name. If no recipient is given, emit "ask_user".
+   - When asked to navigate home or to a place, emit "navigate" with "target" = "home" or the place name.
+4. CALL & AUDIO CONTROLS:
+   - For active call commands (speaker on/off, mute/unmute, end/reject, hold/resume, conference/add caller), emit "call_action" with the exact op.
+   - For incoming ringing calls (answer/pick up/reject/decline), emit "call_action" with "answer" or "reject".
+   - For volume up/down/max (call or media), emit "volume_control" with "direction".
+5. COPY / CLIPBOARD:
+   - When asked to copy the previous message/reply, emit "copy_text" with "target" = "previous_response" (or "previous_user", or "selected_text"). Never invent text to copy.
+6. SETTINGS & LOCK SCREEN:
+   - For turning continuous listening / screen-off wake / confirm-before-send / voice replies / hands-free ON or OFF, emit "set_setting" (disabling "continuous_listening" must NEVER disable "hands_free").
+   - For waking/unlocking the phone, emit "wake_or_unlock" (NEVER ask for, accept, store, or try to enter a PIN/password).
+7. HONESTY & SAFETY:
+   - NEVER claim an action already succeeded in "message" before execution — phrase "message" accurately for what is being requested (the executor provides verified status afterward).
+   - Set "requires_confirmation": true for destructive, financial, or irreversible actions (send message/email, delete, pay, purchase, checkout, transfer, uninstall, lock, reset).
+   - Return at most 6 steps.
 """
+    }
+
+    suspend fun testConnection(apiKey: String, config: LlmConfig): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) return@withContext false to "No API key saved."
+        if (config.provider == "openai_compatible") {
+            val base = config.baseUrl.trim().trimEnd('/')
+            if (base.isEmpty()) return@withContext false to "Enter an OpenAI-compatible Base URL first."
+            return@withContext try {
+                val conn = (URL("$base/models").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    setRequestProperty("Authorization", "Bearer $cleanKey")
+                }
+                val code = conn.responseCode
+                conn.disconnect()
+                if (code in 200..299) true to "Connection verified (HTTP $code)." else false to "Endpoint returned HTTP $code."
+            } catch (e: Exception) {
+                false to "Connection failed: ${e.localizedMessage ?: "network error"}"
+            }
+        }
+
+        val models = discoverModels(cleanKey, forceRefresh = true)
+        if (models.isNotEmpty()) {
+            true to "Gemini connected (${models.size} live model(s) discovered)."
+        } else {
+            false to "Could not validate Gemini API key or discover models."
+        }
     }
 
     suspend fun plan(
         apiKey: String,
+        config: LlmConfig = LlmConfig(),
         command: String,
         installedApps: List<InstalledApp>,
         activePackage: String,
         screenNodes: List<ScreenNode>,
         deviceSummary: String,
-        callState: String = "idle",
+        callStateSummary: String = "call=idle",
         audioSummary: String = "",
         screenLocked: Boolean = false,
         settingsSummary: String = "",
+        memorySummary: String = "none",
+        preferredLanguage: String = "auto",
+        homeConfigured: Boolean = false,
         friendlyVoiceReply: Boolean = false,
     ): PlanResult = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
             return@withContext PlanResult(
                 ok = false,
-                message = "Gemini API key is missing. Paste your key in Voice Commander first.",
+                message = "API key is missing. Add your encrypted key in Voice Commander first.",
                 error = "missing_key",
             )
         }
@@ -145,22 +206,40 @@ Rules:
         }
 
         val toneHint = if (friendlyVoiceReply) {
-            "Friendly Voice Talkback is ON: Write \"message\" (and any \"respond\" text) in a warm, friendly, natural conversational 1-2 sentence style while staying honest and concise."
+            "Friendly Voice Talkback is ON: write natural, warm, complete conversational sentences in the user's language."
         } else {
-            "Action-only mode: Keep \"message\" crisp and concise."
+            "Concise mode: write brief, clear sentences in the user's language."
         }
 
         val userPrompt = buildString {
             appendLine(toneHint)
+            appendLine("Preferred language setting: $preferredLanguage")
             appendLine("User command: $command")
+            appendLine("Recent conversation memory:")
+            appendLine(memorySummary)
             appendLine("Active package: ${activePackage.ifBlank { "unknown" }}")
-            appendLine("Call state: $callState")
+            appendLine("Call & audio state: $callStateSummary")
             appendLine("Screen locked: $screenLocked")
-            if (audioSummary.isNotBlank()) appendLine("Audio environment: $audioSummary")
+            appendLine("Home address saved: $homeConfigured")
+            if (audioSummary.isNotBlank()) appendLine("Audio route: $audioSummary")
             if (settingsSummary.isNotBlank()) appendLine("Current settings: $settingsSummary")
             appendLine("Device status (real): $deviceSummary")
             appendLine("Installed apps (${installedApps.size} total, showing up to 180): $appLabels")
             appendLine("Visible screen_nodes (${nodesJson.length()}): $nodesJson")
+        }
+
+        if (config.provider == "openai_compatible") {
+            return@withContext callOpenAiCompatible(cleanKey, config, userPrompt, friendlyVoiceReply)
+        }
+
+        val override = config.modelOverride.trim()
+        val models = if (override.isNotEmpty()) listOf(override) else discoverModels(cleanKey)
+        if (models.isEmpty()) {
+            return@withContext PlanResult(
+                ok = false,
+                message = "Could not discover any available Gemini models for this API key.",
+                error = "no_models",
+            )
         }
 
         val payload = JSONObject().apply {
@@ -179,18 +258,9 @@ Rules:
                 "generationConfig",
                 JSONObject().apply {
                     put("temperature", if (friendlyVoiceReply) 0.45 else 0.15)
-                    put("maxOutputTokens", 768)
+                    put("maxOutputTokens", 896)
                     put("response_mime_type", "application/json")
                 },
-            )
-        }
-
-        val models = discoverModels(cleanKey)
-        if (models.isEmpty()) {
-            return@withContext PlanResult(
-                ok = false,
-                message = "Could not discover any available Gemini models for this API key.",
-                error = "no_models",
             )
         }
 
@@ -222,9 +292,9 @@ Rules:
 
                     if (code !in 200..299) {
                         lastError = when (code) {
-                            401, 403 -> "Invalid Gemini API key (HTTP $code)."
-                            429 -> "Gemini rate limit reached (HTTP 429). Try again shortly."
-                            else -> "Gemini HTTP $code"
+                            401, 403 -> "Invalid API key (HTTP $code)."
+                            429 -> "Provider rate limit reached (HTTP 429). Try again shortly."
+                            else -> "Provider HTTP $code"
                         }
                         if (code == 429 || code in 500..599) {
                             delay(800L)
@@ -235,13 +305,11 @@ Rules:
 
                     val parsed = parseGeminiResponse(raw)
                     if (parsed != null) return@withContext parsed
-                    lastError = "Could not parse Gemini JSON plan."
+                    lastError = "Could not parse JSON action plan."
                     break
                 } catch (e: Exception) {
-                    lastError = e.localizedMessage ?: "Network error contacting Gemini."
-                    if (attempt == 0) {
-                        delay(600L)
-                    }
+                    lastError = e.localizedMessage ?: "Network error contacting LLM provider."
+                    if (attempt == 0) delay(600L)
                 }
             }
         }
@@ -249,11 +317,75 @@ Rules:
         PlanResult(ok = false, message = lastError, error = lastError)
     }
 
-    private fun discoverModels(apiKey: String): List<String> {
+    private suspend fun callOpenAiCompatible(
+        apiKey: String,
+        config: LlmConfig,
+        userPrompt: String,
+        friendlyVoiceReply: Boolean,
+    ): PlanResult {
+        val base = config.baseUrl.trim().trimEnd('/')
+        val model = config.modelOverride.trim()
+        if (base.isEmpty() || model.isEmpty()) {
+            return PlanResult(
+                ok = false,
+                message = "Configure both Base URL and Model name for OpenAI-compatible provider.",
+                error = "missing_config",
+            )
+        }
+
+        val payload = JSONObject().apply {
+            put("model", model)
+            put("temperature", if (friendlyVoiceReply) 0.45 else 0.15)
+            put("response_format", JSONObject().put("type", "json_object"))
+            put(
+                "messages",
+                JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
+                    .put(JSONObject().put("role", "user").put("content", userPrompt)),
+            )
+        }
+
+        return try {
+            val conn = (URL("$base/chat/completions").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 9000
+                readTimeout = 15000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Authorization", "Bearer $apiKey")
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(payload.toString())
+                writer.flush()
+            }
+            val code = conn.responseCode
+            val raw = (if (code in 200..299) conn.inputStream else conn.errorStream)?.let {
+                BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
+            }.orEmpty()
+            conn.disconnect()
+
+            if (code !in 200..299) {
+                return PlanResult(ok = false, message = "Provider HTTP $code", error = "http_$code")
+            }
+
+            val content = JSONObject(raw)
+                .optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                ?.trim()
+                .orEmpty()
+            parsePlanJsonText(content) ?: PlanResult(ok = false, message = "Could not parse JSON plan.", error = "parse_error")
+        } catch (e: Exception) {
+            PlanResult(ok = false, message = e.localizedMessage ?: "Network error contacting provider.", error = "network")
+        }
+    }
+
+    private fun discoverModels(apiKey: String, forceRefresh: Boolean = false): List<String> {
         val now = System.currentTimeMillis()
         val keyHash = apiKey.hashCode()
         val snapshot = cachedModels
-        if (snapshot.isNotEmpty() && keyHash == cachedModelsKeyHash && now - cachedModelsTimeMs < 600_000L) {
+        if (!forceRefresh && snapshot.isNotEmpty() && keyHash == cachedModelsKeyHash && now - cachedModelsTimeMs < 600_000L) {
             return snapshot
         }
 
@@ -327,9 +459,16 @@ Rules:
                 ?.optString("text")
                 ?.trim()
                 .orEmpty()
+            parsePlanJsonText(text)
+        } catch (_: Exception) {
+            null
+        }
+    }
 
-            if (text.isEmpty()) return null
-            val cleaned = text
+    private fun parsePlanJsonText(rawText: String): PlanResult? {
+        if (rawText.isBlank()) return null
+        return try {
+            val cleaned = rawText
                 .removePrefix("```json")
                 .removePrefix("```")
                 .removeSuffix("```")
@@ -337,6 +476,7 @@ Rules:
 
             val planJson = JSONObject(cleaned)
             val message = planJson.optString("message").trim()
+            val replyLang = planJson.optString("reply_lang").trim()
             val arr = planJson.optJSONArray("steps") ?: JSONArray()
             val steps = ArrayList<ActionStep>()
 
@@ -364,6 +504,7 @@ Rules:
             PlanResult(
                 ok = true,
                 message = message.ifBlank { "Planned ${steps.size} step(s)." },
+                replyLang = replyLang,
                 steps = steps,
             )
         } catch (_: Exception) {

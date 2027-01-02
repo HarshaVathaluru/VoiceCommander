@@ -48,13 +48,18 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val PREFS_NAME = "vc_prefs"
-        const val KEY_GEMINI_API = "gemini_api_key"
         const val KEY_WAKE_NAME = "wake_word_name"
         const val KEY_WAKE_ENABLED = "wake_word_enabled"
         const val KEY_CONTINUOUS_MODE = "continuous_listen_mode"
         const val KEY_SCREEN_OFF_WAKE = "screen_off_wake_enabled"
         const val KEY_CONFIRM_SEND = "confirm_before_send"
         const val KEY_FOLLOWUP_TIMEOUT_SEC = "followup_timeout_sec"
+        const val KEY_MEMORY_WINDOW_SEC = "memory_window_sec"
+        const val KEY_LANGUAGE_TAG = "preferred_language_tag"
+        const val KEY_HOME_ADDRESS = "saved_home_address"
+        const val KEY_LLM_PROVIDER = "llm_provider"
+        const val KEY_LLM_BASE_URL = "llm_base_url"
+        const val KEY_LLM_MODEL = "llm_model_override"
         const val KEY_TTS_ENABLED = "tts_reply_enabled"
         const val KEY_TTS_VOICE_NAME = "tts_voice_name"
         const val KEY_TTS_PITCH = "tts_pitch"
@@ -77,7 +82,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtMicPill: TextView
     private lateinit var txtBatteryOptPill: TextView
     private lateinit var txtCallPill: TextView
+    private lateinit var txtContactsPill: TextView
     private lateinit var txtKeyPill: TextView
+    private lateinit var txtKeyStatus: TextView
     private lateinit var txtAudioStatus: TextView
 
     private lateinit var btnAccessibility: Button
@@ -85,8 +92,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnMic: Button
     private lateinit var btnBatteryOpt: Button
     private lateinit var btnCallPerm: Button
+    private lateinit var btnContactsPerm: Button
+    private lateinit var spinnerLanguage: Spinner
+    private lateinit var editMemoryWindow: EditText
+    private lateinit var editHomeAddress: EditText
+    private lateinit var btnSavePrefs: Button
+    private lateinit var spinnerLlmProvider: Spinner
+    private lateinit var editLlmBaseUrl: EditText
+    private lateinit var editLlmModel: EditText
     private lateinit var editApiKey: EditText
     private lateinit var btnSaveKey: Button
+    private lateinit var btnTestKey: Button
+    private lateinit var btnClearKey: Button
 
     private lateinit var switchWakeWord: Switch
     private lateinit var switchContinuous: Switch
@@ -119,8 +136,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var voiceReply: VoiceReplyManager
     private lateinit var audioProcessor: AudioSignalProcessor
     private lateinit var callController: CallController
+    private lateinit var contactFinder: ContactFinder
 
-    private var voiceOptions: List<VoiceOption> = listOf(VoiceOption(VoiceReplyManager.VOICE_DEFAULT_ID, "System Default Voice"))
+    private var voiceOptions: List<VoiceOption> = listOf(VoiceOption(VoiceReplyManager.VOICE_DEFAULT_ID, "Auto / System Default Voice"))
+    private var languageOptions: List<Pair<String, String>> = emptyList()
+    private val providerOptions = listOf("gemini" to "Gemini API (Auto-discover models)", "openai_compatible" to "OpenAI-Compatible Endpoint")
     private var heroAnimator: ObjectAnimator? = null
     private var isUpdatingUi = false
     private var stateReceiverRegistered = false
@@ -158,7 +178,9 @@ class MainActivity : AppCompatActivity() {
         txtMicPill = findViewById(R.id.txtMicPill)
         txtBatteryOptPill = findViewById(R.id.txtBatteryOptPill)
         txtCallPill = findViewById(R.id.txtCallPill)
+        txtContactsPill = findViewById(R.id.txtContactsPill)
         txtKeyPill = findViewById(R.id.txtKeyPill)
+        txtKeyStatus = findViewById(R.id.txtKeyStatus)
         txtAudioStatus = findViewById(R.id.txtAudioStatus)
 
         btnAccessibility = findViewById(R.id.btnAccessibility)
@@ -166,8 +188,18 @@ class MainActivity : AppCompatActivity() {
         btnMic = findViewById(R.id.btnMic)
         btnBatteryOpt = findViewById(R.id.btnBatteryOpt)
         btnCallPerm = findViewById(R.id.btnCallPerm)
+        btnContactsPerm = findViewById(R.id.btnContactsPerm)
+        spinnerLanguage = findViewById(R.id.spinnerLanguage)
+        editMemoryWindow = findViewById(R.id.editMemoryWindow)
+        editHomeAddress = findViewById(R.id.editHomeAddress)
+        btnSavePrefs = findViewById(R.id.btnSavePrefs)
+        spinnerLlmProvider = findViewById(R.id.spinnerLlmProvider)
+        editLlmBaseUrl = findViewById(R.id.editLlmBaseUrl)
+        editLlmModel = findViewById(R.id.editLlmModel)
         editApiKey = findViewById(R.id.editApiKey)
         btnSaveKey = findViewById(R.id.btnSaveKey)
+        btnTestKey = findViewById(R.id.btnTestKey)
+        btnClearKey = findViewById(R.id.btnClearKey)
 
         switchWakeWord = findViewById(R.id.switchWakeWord)
         switchContinuous = findViewById(R.id.switchContinuous)
@@ -199,11 +231,20 @@ class MainActivity : AppCompatActivity() {
         executor = ActionExecutor(this, appLauncher, deviceStatus)
         audioProcessor = AudioSignalProcessor(this)
         callController = CallController(this) { _, _ -> }
+        contactFinder = ContactFinder(this)
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        editApiKey.setText(prefs.getString(KEY_GEMINI_API, ""))
+        // Migrate any legacy plaintext key into Android Keystore immediately; NEVER display raw key in UI
+        SecureKeyStore.loadApiKey(this)
+        editApiKey.setText("")
         editWakeName.setText(prefs.getString(KEY_WAKE_NAME, ""))
         editFollowUpTimeout.setText(prefs.getInt(KEY_FOLLOWUP_TIMEOUT_SEC, 30).toString())
+        editMemoryWindow.setText(prefs.getInt(KEY_MEMORY_WINDOW_SEC, ConversationMemory.DEFAULT_RETENTION_SEC).toString())
+        editHomeAddress.setText(prefs.getString(KEY_HOME_ADDRESS, ""))
+        editLlmBaseUrl.setText(prefs.getString(KEY_LLM_BASE_URL, ""))
+        editLlmModel.setText(prefs.getString(KEY_LLM_MODEL, ""))
+
+        setupLanguageAndProviderControls(prefs)
 
         voiceReply = VoiceReplyManager(this) {
             populateVoiceSpinner(prefs)
@@ -254,14 +295,81 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        btnContactsPerm.setOnClickListener {
+            permissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_CONTACTS,
+                    Manifest.permission.CALL_PHONE,
+                ),
+            )
+        }
+
+        btnSavePrefs.setOnClickListener {
+            val memSec = editMemoryWindow.text.toString().trim().toIntOrNull()?.coerceIn(10, 600)
+                ?: ConversationMemory.DEFAULT_RETENTION_SEC
+            editMemoryWindow.setText(memSec.toString())
+            val selectedLangPos = spinnerLanguage.selectedItemPosition.coerceAtLeast(0)
+            val langTag = languageOptions.getOrNull(selectedLangPos)?.first ?: "auto"
+            val home = editHomeAddress.text.toString().trim()
+            prefs.edit()
+                .putInt(KEY_MEMORY_WINDOW_SEC, memSec)
+                .putString(KEY_LANGUAGE_TAG, langTag)
+                .putString(KEY_HOME_ADDRESS, home)
+                .apply()
+            notifyOrbReload()
+            Toast.makeText(this, "Saved: language=$langTag, memory=${memSec}s", Toast.LENGTH_SHORT).show()
+            refreshStatus()
+        }
+
         btnSaveKey.setOnClickListener {
-            val key = editApiKey.text.toString().trim()
-            prefs.edit().putString(KEY_GEMINI_API, key).apply()
-            Toast.makeText(
-                this,
-                if (key.isNotEmpty()) "Gemini key saved locally." else "Gemini key cleared.",
-                Toast.LENGTH_SHORT,
-            ).show()
+            val providerIdx = spinnerLlmProvider.selectedItemPosition.coerceAtLeast(0)
+            val providerKey = providerOptions.getOrNull(providerIdx)?.first ?: "gemini"
+            val baseUrl = editLlmBaseUrl.text.toString().trim()
+            val model = editLlmModel.text.toString().trim()
+            prefs.edit()
+                .putString(KEY_LLM_PROVIDER, providerKey)
+                .putString(KEY_LLM_BASE_URL, baseUrl)
+                .putString(KEY_LLM_MODEL, model)
+                .apply()
+
+            val newKey = editApiKey.text.toString().trim()
+            if (newKey.isNotEmpty()) {
+                SecureKeyStore.saveApiKey(this, newKey)
+                editApiKey.setText("")
+                txtKeyStatus.text = "Key encrypted and saved (${SecureKeyStore.getMaskedPreview(this)})."
+                Toast.makeText(this, "API key encrypted with Android Keystore.", Toast.LENGTH_SHORT).show()
+            } else {
+                txtKeyStatus.text = "Provider settings updated."
+                Toast.makeText(this, "Provider settings saved.", Toast.LENGTH_SHORT).show()
+            }
+            notifyOrbReload()
+            refreshStatus()
+        }
+
+        btnTestKey.setOnClickListener {
+            val key = SecureKeyStore.loadApiKey(this)
+            if (key.isEmpty()) {
+                txtKeyStatus.text = "No API key saved yet."
+                return@setOnClickListener
+            }
+            val cfg = readLlmConfig(prefs)
+            txtKeyStatus.text = "Testing connection..."
+            btnTestKey.isEnabled = false
+            uiScope.launch {
+                try {
+                    val (ok, msg) = planner.testConnection(key, cfg)
+                    txtKeyStatus.text = "${if (ok) "OK" else "Failed"}: $msg"
+                } finally {
+                    btnTestKey.isEnabled = true
+                }
+            }
+        }
+
+        btnClearKey.setOnClickListener {
+            SecureKeyStore.clearApiKey(this)
+            editApiKey.setText("")
+            txtKeyStatus.text = "API key removed from encrypted storage."
+            notifyOrbReload()
             refreshStatus()
         }
 
@@ -411,6 +519,55 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun setupLanguageAndProviderControls(prefs: android.content.SharedPreferences) {
+        // Dynamically gather real available locales (no hardcoded single-language lock)
+        val available = Locale.getAvailableLocales()
+            .filter { it.language.isNotBlank() && it.country.isNotBlank() }
+            .distinctBy { it.toLanguageTag() }
+            .sortedBy { "${it.displayLanguage} (${it.displayCountry})" }
+        val list = ArrayList<Pair<String, String>>()
+        list.add("auto" to "Auto-detect (Device default)")
+        for (loc in available) {
+            val tag = loc.toLanguageTag()
+            if (tag.isNotBlank() && tag != "und") {
+                list.add(tag to "${loc.displayLanguage} (${loc.displayCountry}) [$tag]")
+            }
+        }
+        languageOptions = list
+
+        val langAdapter = ArrayAdapter(this, R.layout.item_voice_spinner, languageOptions.map { it.second }).apply {
+            setDropDownViewResource(R.layout.item_voice_dropdown)
+        }
+        spinnerLanguage.adapter = langAdapter
+        val savedLang = prefs.getString(KEY_LANGUAGE_TAG, "auto").orEmpty()
+        val langIdx = languageOptions.indexOfFirst { it.first.equals(savedLang, ignoreCase = true) }.coerceAtLeast(0)
+        spinnerLanguage.setSelection(langIdx, false)
+
+        val provAdapter = ArrayAdapter(this, R.layout.item_voice_spinner, providerOptions.map { it.second }).apply {
+            setDropDownViewResource(R.layout.item_voice_dropdown)
+        }
+        spinnerLlmProvider.adapter = provAdapter
+        val savedProv = prefs.getString(KEY_LLM_PROVIDER, "gemini").orEmpty()
+        val provIdx = providerOptions.indexOfFirst { it.first == savedProv }.coerceAtLeast(0)
+        spinnerLlmProvider.setSelection(provIdx, false)
+        editLlmBaseUrl.visibility = if (savedProv == "openai_compatible") View.VISIBLE else View.GONE
+
+        spinnerLlmProvider.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val selected = providerOptions.getOrNull(position)?.first ?: "gemini"
+                editLlmBaseUrl.visibility = if (selected == "openai_compatible") View.VISIBLE else View.GONE
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+    }
+
+    private fun readLlmConfig(prefs: android.content.SharedPreferences): LlmConfig = LlmConfig(
+        provider = prefs.getString(KEY_LLM_PROVIDER, "gemini").orEmpty().ifBlank { "gemini" },
+        baseUrl = prefs.getString(KEY_LLM_BASE_URL, "").orEmpty(),
+        modelOverride = prefs.getString(KEY_LLM_MODEL, "").orEmpty(),
+    )
+
     private fun setupVoiceReplyControls(prefs: android.content.SharedPreferences) {
         val savedPitch = prefs.getFloat(KEY_TTS_PITCH, VoiceReplyManager.DEFAULT_PITCH).coerceIn(0.6f, 1.6f)
         val savedRate = prefs.getFloat(KEY_TTS_RATE, VoiceReplyManager.DEFAULT_RATE).coerceIn(0.6f, 1.6f)
@@ -559,14 +716,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun runTestCommand(command: String) {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val apiKey = prefs.getString(KEY_GEMINI_API, "").orEmpty().trim()
+        val apiKey = SecureKeyStore.loadApiKey(this)
         if (apiKey.isEmpty()) {
-            txtLog.text = "Save your Gemini API key below first."
+            txtLog.text = "Save your encrypted API key below first."
             return
         }
 
+        ConversationMemory.record(this, role = "user", text = command)
         btnRunCommand.isEnabled = false
-        txtLog.text = "Planning \"$command\"..."
+        txtLog.text = "[PENDING] Planning \"$command\"..."
 
         uiScope.launch {
             try {
@@ -579,26 +737,32 @@ class MainActivity : AppCompatActivity() {
                     "continuous=${prefs.getBoolean(KEY_CONTINUOUS_MODE, false)}, screen_off_wake=${prefs.getBoolean(KEY_SCREEN_OFF_WAKE, false)}, confirm_send=${prefs.getBoolean(KEY_CONFIRM_SEND, true)}, speak_back=$ttsOn, hands_free=${prefs.getBoolean(KEY_WAKE_ENABLED, false)}"
                 val plan = planner.plan(
                     apiKey = apiKey,
+                    config = readLlmConfig(prefs),
                     command = command,
                     installedApps = apps,
                     activePackage = a11y?.getActivePackage().orEmpty(),
                     screenNodes = a11y?.readScreenNodes().orEmpty(),
                     deviceSummary = deviceStatus.getSummary(),
-                    callState = callController.currentCallState,
+                    callStateSummary = callController.getDetailedStateSummary(),
                     audioSummary = audioEnv.toSummary(),
                     screenLocked = km?.isKeyguardLocked == true,
                     settingsSummary = settingsSummary,
+                    memorySummary = ConversationMemory.formatForPrompt(this@MainActivity),
+                    preferredLanguage = prefs.getString(KEY_LANGUAGE_TAG, "auto").orEmpty().ifBlank { "auto" },
+                    homeConfigured = prefs.getString(KEY_HOME_ADDRESS, "").orEmpty().isNotBlank(),
                     friendlyVoiceReply = ttsOn,
                 )
 
                 if (!plan.ok) {
-                    txtLog.text = "Failed: ${plan.message}"
+                    txtLog.text = "[FAILED] ${plan.message}"
+                    ConversationMemory.record(this@MainActivity, "assistant", plan.message, "FAILED", plan.replyLang)
                     if (ttsOn) {
                         voiceReply.speak(
                             plan.message,
                             prefs.getString(KEY_TTS_VOICE_NAME, "").orEmpty(),
                             prefs.getFloat(KEY_TTS_PITCH, VoiceReplyManager.DEFAULT_PITCH),
                             prefs.getFloat(KEY_TTS_RATE, VoiceReplyManager.DEFAULT_RATE),
+                            languageTag = plan.replyLang,
                         )
                     }
                     return@launch
@@ -607,6 +771,7 @@ class MainActivity : AppCompatActivity() {
                 val result = executor.execute(
                     steps = plan.steps,
                     confirmBeforeSend = prefs.getBoolean(KEY_CONFIRM_SEND, true),
+                    callController = callController,
                     onSettingChange = { setting, enabled ->
                         val ok = when (setting) {
                             "continuous_listening", "continuous", "follow_up" -> {
@@ -629,16 +794,9 @@ class MainActivity : AppCompatActivity() {
                         if (ok) {
                             notifyOrbReload()
                             runOnUiThread { refreshStatus() }
-                            true to "Updated $setting to ${if (enabled) "ON" else "OFF"}."
+                            ExecutionStatus.SUCCESS to "Updated $setting to ${if (enabled) "ON" else "OFF"}."
                         } else {
-                            false to "Unknown setting: $setting"
-                        }
-                    },
-                    onCallAction = { op ->
-                        when (op) {
-                            "answer", "accept", "pick_up" -> callController.answerRingingCall()
-                            "reject", "decline", "end" -> callController.rejectRingingCall()
-                            else -> false to "Unknown call action: $op"
+                            ExecutionStatus.FAILED to "Unknown setting: $setting"
                         }
                     },
                 ) { _, prompt ->
@@ -646,18 +804,24 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val detail = result.logs.joinToString("\n").ifBlank { plan.message }
-                txtLog.text = "${if (result.ok) "Done" else "Stopped"}:\n$detail"
+                val spoken = if (result.status == ExecutionStatus.SUCCESS && plan.message.isNotBlank() && plan.steps.all { it.action == "respond" }) {
+                    plan.message
+                } else {
+                    result.summary
+                }
+                ConversationMemory.record(this@MainActivity, "assistant", spoken, result.status.name, plan.replyLang)
+                txtLog.text = "[${result.status.name}]:\n$detail"
                 if (ttsOn) {
-                    val spoken = if (plan.message.isNotBlank() && result.ok) plan.message else result.summary
                     voiceReply.speak(
                         spoken,
                         prefs.getString(KEY_TTS_VOICE_NAME, "").orEmpty(),
                         prefs.getFloat(KEY_TTS_PITCH, VoiceReplyManager.DEFAULT_PITCH),
                         prefs.getFloat(KEY_TTS_RATE, VoiceReplyManager.DEFAULT_RATE),
+                        languageTag = plan.replyLang,
                     )
                 }
             } catch (e: Exception) {
-                txtLog.text = "Error: ${e.localizedMessage ?: "unknown"}"
+                txtLog.text = "[FAILED] ${e.localizedMessage ?: "unknown"}"
             } finally {
                 btnRunCommand.isEnabled = true
             }
@@ -686,7 +850,9 @@ class MainActivity : AppCompatActivity() {
         val micOk = hasMicPermission()
         val batteryOk = isIgnoringBatteryOptimizations()
         val callOk = callController.hasReadPhoneStatePermission() && callController.hasAnswerCallPermission()
-        val keyOk = prefs.getString(KEY_GEMINI_API, "").orEmpty().isNotBlank()
+        val contactsOk = contactFinder.hasReadContactsPermission() && contactFinder.hasCallPhonePermission()
+        val keyOk = SecureKeyStore.hasApiKey(this)
+        val maskedKey = SecureKeyStore.getMaskedPreview(this)
         val wakeName = prefs.getString(KEY_WAKE_NAME, "").orEmpty().trim()
         val wakeOn = prefs.getBoolean(KEY_WAKE_ENABLED, false) && wakeName.isNotEmpty()
         val continuousOn = prefs.getBoolean(KEY_CONTINUOUS_MODE, false)
@@ -702,7 +868,11 @@ class MainActivity : AppCompatActivity() {
         updatePill(txtMicPill, micOk, "ON", "OFF")
         updatePill(txtBatteryOptPill, batteryOk, "UNRESTRICTED", "OPTIMIZED")
         updatePill(txtCallPill, callOk, "ON", "OFF")
-        updatePill(txtKeyPill, keyOk, "SAVED", "NOT SET")
+        updatePill(txtContactsPill, contactsOk, "ON", "OFF")
+        updatePill(txtKeyPill, keyOk, maskedKey, "NOT SET")
+        if (keyOk) {
+            txtKeyStatus.text = "Encrypted in Android Keystore ($maskedKey)."
+        }
 
         txtAudioStatus.text = "Audio: ${audioEnv.outputRoute} · Media: ${if (audioEnv.isMediaPlaying) "Playing (strict wake)" else "Idle"} · AEC: ${if (audioEnv.aecAvailable) "Yes" else "No"} · NS: ${if (audioEnv.noiseSuppressorAvailable) "Yes" else "No"}"
 

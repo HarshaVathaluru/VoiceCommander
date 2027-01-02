@@ -16,9 +16,9 @@ data class VoiceOption(
 
 /**
  * Optional on-device friendly voice reply engine using Android TextToSpeech.
- * Dynamically lists ALL real voices installed on the phone (no hardcoded language filters
- * or fixed gender presets) with user-controlled pitch and speaking-rate sliders.
- * Fires an `onDone` callback so SpeechRecognizer stays paused while speaking (prevents self-echo).
+ * Dynamically lists ALL real voices installed on the phone (including Telugu, English, etc.)
+ * and automatically selects a matching installed voice for the detected `languageTag` when
+ * replying in a different language.
  */
 class VoiceReplyManager(
     context: Context,
@@ -76,13 +76,9 @@ class VoiceReplyManager(
 
     fun isReady(): Boolean = isInitialized && !isShutDown
 
-    /**
-     * Returns ALL real voices installed on this Android device, prioritizing the device's own
-     * locale and offline voices first. Zero hardcoded language filters.
-     */
     fun getAvailableVoices(): List<VoiceOption> {
         val list = ArrayList<VoiceOption>()
-        list.add(VoiceOption(VOICE_DEFAULT_ID, "System Default Voice"))
+        list.add(VoiceOption(VOICE_DEFAULT_ID, "Auto / System Default Voice"))
 
         val engine = tts ?: return list
         if (!isInitialized) return list
@@ -119,6 +115,7 @@ class VoiceReplyManager(
         voiceId: String,
         pitch: Float = DEFAULT_PITCH,
         rate: Float = DEFAULT_RATE,
+        languageTag: String = "",
         onDone: (() -> Unit)? = null,
     ) {
         val clean = text.trim()
@@ -128,7 +125,7 @@ class VoiceReplyManager(
             return
         }
 
-        applyVoiceSettings(engine, voiceId, pitch, rate)
+        applyVoiceSettings(engine, voiceId, pitch, rate, languageTag)
 
         cancelSafetyTimeout()
         pendingCallback = onDone
@@ -136,12 +133,12 @@ class VoiceReplyManager(
         if (onDone != null) {
             val timeout = Runnable { finishPendingCallback() }
             safetyTimeout = timeout
-            mainHandler.postDelayed(timeout, 12_000L)
+            mainHandler.postDelayed(timeout, 14_000L)
         }
 
         val utteranceId = UUID.randomUUID().toString()
         val result = try {
-            engine.speak(clean.take(280), TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            engine.speak(clean.take(320), TextToSpeech.QUEUE_FLUSH, null, utteranceId)
         } catch (_: Exception) {
             TextToSpeech.ERROR
         }
@@ -176,6 +173,7 @@ class VoiceReplyManager(
         voiceId: String,
         pitch: Float,
         rate: Float,
+        languageTag: String,
     ) {
         try {
             engine.setPitch(pitch.coerceIn(0.6f, 1.6f))
@@ -183,14 +181,56 @@ class VoiceReplyManager(
         } catch (_: Exception) {
         }
 
+        val allVoices = try {
+            engine.voices?.toList().orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        // If the reply targets a specific detected language (e.g. Telugu reply vs English reply),
+        // prefer the user's selected voice only if it supports that language; otherwise match the language dynamically.
+        if (languageTag.isNotBlank()) {
+            val targetLocale = Locale.forLanguageTag(languageTag)
+            val targetLang = targetLocale.language.lowercase(Locale.ROOT)
+            if (targetLang.isNotEmpty()) {
+                val chosen = allVoices.firstOrNull { it.name == voiceId }
+                if (chosen != null && chosen.locale?.language?.lowercase(Locale.ROOT) == targetLang) {
+                    try {
+                        engine.voice = chosen
+                        return
+                    } catch (_: Exception) {
+                    }
+                }
+                val bestForLang = allVoices
+                    .filter { it.locale?.language?.lowercase(Locale.ROOT) == targetLang }
+                    .sortedWith(
+                        compareByDescending<Voice> { it.locale?.country.equals(targetLocale.country, ignoreCase = true) }
+                            .thenByDescending { !it.isNetworkConnectionRequired },
+                    )
+                    .firstOrNull()
+                if (bestForLang != null) {
+                    try {
+                        engine.voice = bestForLang
+                        return
+                    } catch (_: Exception) {
+                    }
+                }
+                try {
+                    engine.setLanguage(targetLocale)
+                    return
+                } catch (_: Exception) {
+                }
+            }
+        }
+
         if (voiceId.isNotBlank()) {
-            try {
-                val target = engine.voices?.firstOrNull { it.name == voiceId }
-                if (target != null) {
+            val target = allVoices.firstOrNull { it.name == voiceId }
+            if (target != null) {
+                try {
                     engine.voice = target
                     return
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
         }
 

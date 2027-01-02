@@ -56,6 +56,24 @@ class CommanderAccessibilityService : AccessibilityService() {
         return root.packageName?.toString().orEmpty()
     }
 
+    /**
+     * Reads genuinely selected or focused text from the active app for verified Copy commands.
+     */
+    fun getSelectedOrFocusedText(): String {
+        val root = rootInActiveWindow ?: return ""
+        val nodes = collectAllNodes(root, limit = 300)
+        for (node in nodes) {
+            val text = node.text?.toString().orEmpty()
+            val start = node.textSelectionStart
+            val end = node.textSelectionEnd
+            if (text.isNotEmpty() && start >= 0 && end > start && end <= text.length) {
+                return text.substring(start, end).trim()
+            }
+        }
+        val focused = nodes.firstOrNull { it.isFocused && !it.text.isNullOrBlank() }
+        return focused?.text?.toString()?.trim().orEmpty()
+    }
+
     fun readScreenNodes(maxNodes: Int = 90): List<ScreenNode> {
         val root = rootInActiveWindow ?: return emptyList()
         val interactive = ArrayList<ScreenNode>()
